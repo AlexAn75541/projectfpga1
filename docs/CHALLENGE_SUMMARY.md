@@ -41,3 +41,19 @@ Tie-breaker: higher (`Working` + `Accuracy`) sum.
 | 8 Ω speaker | Audio output | Wired across amp `+` / `-`, never to GND |
 | LCD1602 3.3 V + I²C backpack | 16×2 text display | **3.3 V**, Pmod JB (`JB1=SCL`, `JB2=SDA`), no level shifter needed; ASCII only (no Vietnamese diacritics) |
 | Lab 5 V DC PSU | Amp power | Common GND with Basys 3 |
+
+## 5. Vòng 1 Compliance Matrix
+
+| Rule / Criterion (Points) | Implementation | Verified Without Basys 3 (Now) | Left for Final Hardware Test |
+|---|---|---|---|
+| **No PC mic/speaker** (mandatory) | `fpga/vb_audio.sv`, `server/speech.py` (memory WAV only) | Verified in code & unit tests (`sapi_wave` writes to `MemoryStream`, never PC audio) | Confirm live INMP441 → MAX98357A audio path |
+| **Fully automatic turn** (mandatory) | `fpga/vb_session.sv`, `server/bridge.py` | Verified in `tb_transport`, `test_bridge.py`, and real-NPU simulated-Basys3 check | Run hands-free demo on physical board |
+| **No leaked API keys** (mandatory, −10 if leaked) | `server/config.py`, `server/speech.py`, `.gitignore`, `gui/src/cli.rs` | Verified via secret-pattern scans; Google credentials read from process env only | Keep keys out of screenshots/slides |
+| **STT → Translation → TTS backend** (mandatory) | `server/speech.py` (local Lemonade FLM default; opt-in `--backend google`) | Verified live on Lemonade 2026.51.5 / FLM NPU v1.0.15 (`whisper-v3-turbo-FLM` + `hy-mt3-flash-1.8b-FLM` pinned + persistent 16 kHz SAPI) | Confirm with judges if local FLM is accepted or enable `--backend google` |
+| **Working product** (30 pts) | `fpga/*.sv`, `fpga/i2c_lcd.v`, `server/*.py`, `gui/` | XSim 4/4 PASS, routed bitstreams (`jc`/`legacy-ja`) zero DRC errors, Python 23/23 OK, Rust GUI 4/4 OK + release build, simulated-Basys3 real-NPU turn PASS | End-to-end live turn, LCD display & hang-free demo |
+| **Translation accuracy** (20 pts) | `hy-mt3-flash-1.8b-FLM` (prompt-injection guarded, `finish_reason=stop`) | 8/8 diverse Vietnamese sentences translated cleanly & accurately | Live 5 judge sentences through INMP441 mic |
+| **Response latency ≤ 3 s** (10 pts) | Persistent 16 kHz SAPI + `hy-mt3-flash-1.8b-FLM` + pinned NPU + readiness cache | Warm host pipeline **1.36–1.40 s** (~1.6 s headroom under 3.0 s) | Measure 5 sentences physical EOS → audible onset |
+| **Hardware & build quality** (15 pts) | `docs/WIRING_GUIDE.md`, `fpga/basys3*.xdc`, `i2c_lcd.v` (2 s paging, recovery) | Pin maps, timing slack (`+0.613/+1.112 ns`), and `tb_i2c_lcd` verified | Physical wiring neatness, speaker clarity, LCD readability |
+| **Creativity** (10 pts) | Native Rust desktop GUI (`gui/`, zero HTML/WebView), `--warmup` pinning, loopback diagnostics, dual XDC profiles | Built, tested, and verified on Windows 11 | Demo during judging |
+| **Presentation & Q&A** (15 pts) | `README.md`, `docs/code/` (per-file reference), `docs/EXPECTED_BEHAVIOR.md` | Complete per-file docs, 0 broken relative links | Team rehearsal before judging |
+| **Bonus: Auto-VAD + noise filtering** (+5 pts) | `fpga/vb_session.sv` (`SW0=1`: 4-stage DC-rejection + smoothed envelope, 256-sample pre-roll, 200 ms hangover) | Verified in `tb_vad` (XSim & Icarus) | Verify hands-free triggering in room acoustics |

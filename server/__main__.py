@@ -141,6 +141,12 @@ def main(argv=None):
         logging.warning("GOOGLE CLOUD ENABLED: recordings and text will leave this computer.")
     elif args.backend == "mock":
         logging.warning("MOCK: synthetic silence only; no speech recognition or translation.")
+    elif config.translation != "lemonade":
+        logging.warning(
+            "Local translation is set to '%s' (echo mode, NOT translating). "
+            "Set VOICEBRIDGE_TRANSLATION=lemonade for Vietnamese -> English.",
+            config.translation,
+        )
     stop = threading.Event()
     state = State(config, pipeline.label)
     worker = SerialWorker(config, Bridge(config, pipeline, state), stop)

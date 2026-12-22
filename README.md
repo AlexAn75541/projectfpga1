@@ -1,203 +1,188 @@
+<div align="center">
+
 # VoiceBridge Round 1
 
-Vietnamese speech input and English speech/text output using a **Digilent Basys 3** (`xc7a35tcpg236-1`, 100 MHz) and a **Windows 11** host.
+**Real-time Vietnamese → English voice translator on Digilent Basys 3 FPGA & Windows 11**
 
-```text
- INMP441 ── I²S ──► Basys 3 ── 921600 USB UART ──► Windows 11 host (CLI / Rust GUI)
-                    PTT / VAD    framed 16 kHz PCM    whisper-v3-turbo-FLM (vi-VN STT)
-                                                      hy-mt3-flash-1.8b-FLM (vi → en)
- LCD1602 ◄── I²C ── Basys 3 ◄── UART PCM + text ──── persistent 16 kHz SAPI (en-US TTS)
- MAX98357 ◄─ I²S ──┘
-     └── 8 Ω speaker
-```
+![Basys 3](https://img.shields.io/badge/FPGA-Basys%203%20(Artix--7)-blue)
+![Vivado](https://img.shields.io/badge/Vivado-2025.2-orange)
+![Platform](https://img.shields.io/badge/OS-Windows%2011-0078D6)
+![Python](https://img.shields.io/badge/Host-Python%203.14-3776AB)
+![Rust GUI](https://img.shields.io/badge/GUI-Rust%20eframe%20(No%20HTML)-DEA584)
+![Warm Latency](https://img.shields.io/badge/Host%20Latency-1.38%20s%20warm-2ea043)
 
-The FTDI link uses 8N1: raw audio alone consumes 320 kbit/s on the wire, so 115200 baud is insufficient. Capture streams while the user speaks, and playback uses bounded prefill with stop-and-wait acknowledgements of validated audio. The Windows host **never** records from or plays through a PC microphone or speaker.
+[Quick Start](#quick-start) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Vivado GUI](#vivado-gui-guide) · [Structure](#project-structure) · [Docs](#documentation)
+
+</div>
 
 ---
+
+VoiceBridge captures Vietnamese speech from an **INMP441 I²S microphone** on a **Basys 3**, streams framed 16 kHz PCM over **921600-baud USB-UART** to a **Windows 11** host running local **AMD Lemonade / FLM NPU** models, and sends translated English speech + text back to the FPGA for playback on a **MAX98357A speaker** and display on a **3.3 V I²C LCD1602**.
+
+> **Competition rule enforced:** All live audio enters through the INMP441 and exits through the MAX98357A. The Windows host **never** uses a PC microphone or speaker.
+
+## Features
+
+- **Hardware-first I²S pipeline** — Shared fractional 16 kHz I²S clocks, block-RAM FIFOs, CRC-16/CCITT-FALSE framed serial transport, and open-drain PCF8574 (`0x27`) LCD auto-paging.
+- **Push-to-Talk & Auto-VAD** — Hold `BTNC` (`SW0=0`) or speak hands-free (`SW0=1`) with 256-sample pre-roll, DC rejection, smoothed envelope detection, and 200 ms silence hangover.
+- **~1.38 s warm local host pipeline** — `whisper-v3-turbo-FLM` STT + `hy-mt3-flash-1.8b-FLM` VI→EN translation + persistent 16 kHz Windows SAPI worker (all pinned on NPU via Lemonade `max_models = -1`).
+- **Native Windows Rust GUI (`gui.cmd`)** — Pure `eframe`/`egui` (`glow`) desktop app with **zero HTML, browser, or WebView**, full Vietnamese Unicode rendering, and color-coded stage timings.
+- **Opt-in Google Cloud** — Local inference is the default; Google Cloud (`--backend google`) never runs unless explicitly selected with a process-environment token.
+- **Interactive Vivado 2025.2 workflow** — Pre-routed `jc` and `legacy-ja` projects with positive timing slack and zero bitgen DRC errors.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  MIC["INMP441 Mic\n(3.3 V I2S)"] -->|"JA1–JA4"| FPGA["Basys 3 FPGA\nPTT / Auto-VAD\nBRAM FIFOs + CRC-16"]
+  FPGA <-->|"USB-UART 921600 8N1\n(COM5, framed PCM16)"| HOST["Windows 11 Host\nprogram.cmd / gui.cmd"]
+  HOST -->|"127.0.0.1:13305"| FLM["Lemonade FLM NPU\nwhisper-v3-turbo-FLM\nhy-mt3-flash-1.8b-FLM"]
+  FLM --> TTS["Persistent 16 kHz\nWindows SAPI (RAM)"]
+  TTS --> HOST
+  FPGA -->|"JB1–JB2 (3.3 V I2C)"| LCD["LCD1602 (0x27)\n2x16 ASCII Paging"]
+  FPGA -->|"JC1–JC4 (or JA7–JA10)"| AMP["MAX98357A (5 V)\n+ 8 Ohm Speaker"]
+```
+
+## Benchmarks
+
+Measured on **Windows 11 · Lemonade 2026.51.5 · FLM NPU v1.0.15** across 8 diverse Vietnamese sentences (synthetic in-memory benchmark, not acoustic competition scores):
+
+| Translation Model | Cold Load | Avg VI→EN | Speed | Warm E2E Host Pipeline (`STT + TR + TTS`) |
+|---|---:|---:|---:|---:|
+| **`hy-mt3-flash-1.8b-FLM`** *(default)* | **8.2 s** | **321 ms** | 40–46 tok/s | **1.36–1.40 s** (`1.04 s` + `0.30–0.35 s` + `11–13 ms`) |
+| `nemotron3.5-bolt-e4b-FLM` *(fallback)* | 26.5 s | 1,347 ms | 14–15 tok/s | 2.71–3.47 s (`1.32–2.02 s` + `1.36–1.44 s` + `15–25 ms`) |
+
+> Target is **≤ 3.0 s average** measured from **physical end-of-speech to audible speaker onset** across 5 fresh Vietnamese sentences on the Basys 3 (see [docs/EXPECTED_BEHAVIOR.md](docs/EXPECTED_BEHAVIOR.md#stage-f--5-sentence-physical-latency-test)).
+
+## Quick Start
+
+### 1. One-time Windows setup
+
+```powershell
+py -3.14 -m venv server\.venv
+.\server\.venv\Scripts\python.exe -m pip install -r server\requirements.txt
+
+# Pull both local FLM models into AMD Lemonade
+lemonade --no-discovery pull whisper-v3-turbo-FLM
+lemonade --no-discovery pull hy-mt3-flash-1.8b-FLM
+```
+
+> In **Device Manager → Ports → USB Serial Port (COM5) → Properties → Port Settings → Advanced**, set **Latency Timer** from `16 ms` to **`2 ms`** for reliable stop-and-wait playback on long replies.
+
+### 2. Verify & warm up (no board needed)
+
+```powershell
+$env:VOICEBRIDGE_TRANSLATION = 'lemonade'
+$env:VOICEBRIDGE_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
+$env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
+
+.\program.cmd --ports     # List serial ports (does not open COM5)
+.\program.cmd --doctor    # Check deps, Lemonade slots, and loaded/pinned models
+.\program.cmd --warmup    # Preload & pin both FLM models + warm 16 kHz SAPI (--no-pin to opt out)
+```
+
+### 3. Run the host
+
+```powershell
+# Recommended: Native Windows Rust desktop GUI (zero HTML / WebView)
+.\gui.cmd
+
+# Or headless terminal CLI (JSON-line stream, no web server)
+.\program.cmd --cli
+```
+
+*(Optional legacy loopback web view: `.\program.cmd --start` serves read-only status at `http://127.0.0.1:8765/`. For Google Cloud opt-in, see [server/README.md](server/README.md).)*
+
+## Vivado GUI Guide
+
+All FPGA work — **simulation, synthesis, implementation, bitstream generation, timing/DRC review, and board programming** — is run interactively in **Vivado 2025.2 GUI**. The host speech pipeline runs separately via `program.cmd` or `gui.cmd`.
+
+### Open the project
+
+In Vivado GUI click **File → Project → Open** and pick the `.xpr` matching your **physical MAX98357A header**:
+
+| Wiring Profile | Open This `.xpr` | Generated Bitstream |
+|---|---|---|
+| **Default `jc`** (amp on **JC1–JC4**) | `build\vivado-jc\project\project_voicebridge_1.xpr` | `build\vivado-jc\voicebridge-jc.bit` |
+| **Alternate `legacy-ja`** (amp on **JA7–JA10**, matches [lab demo](reference/demo_vivado/README.md)) | `build\vivado-legacy-ja\project\project_voicebridge_1.xpr` | `build\vivado-legacy-ja\voicebridge-legacy-ja.bit` |
+
+> **Warning:** **Do NOT open** `project_voicebridge_1.xpr` in the repository root — it is an empty legacy placeholder.
+
+### Fresh clone (create project inside Vivado GUI)
+
+1. **Create Project → RTL Project**, part **`xc7a35tcpg236-1`**.
+2. **Design Sources:** add all 7 files in `fpga/` (`top.sv`, `vb_session.sv`, `vb_audio.sv`, `vb_uart.sv`, `vb_frame.sv`, `vb_fifo.sv`, `i2c_lcd.v`), set **`top`** as Top.
+3. **Constraints:** add **one** XDC only — `fpga/basys3.xdc` (`jc`) **or** `fpga/basys3_legacy_ja.xdc` (`legacy-ja`).
+4. **Simulation Sources:** add all 4 benches in `fpga/tb/` (`tb_audio.sv`, `tb_i2c_lcd.sv`, `tb_transport.sv`, `tb_vad.sv`).
+
+### Flow Navigator steps
+
+1. **Simulate:** Right-click a `tb_*` → *Set as Top* → **Run Simulation → Run Behavioral Simulation**.
+2. **Build:** **Run Synthesis** → **Run Implementation** → **Generate Bitstream**.
+3. **Inspect:** Open **Implemented Design** → verify positive WNS/WHS in **Timing Summary** and zero errors in **DRC**.
+4. **Program:** **Open Hardware Manager → Open Target → Auto Connect** → **Program Device** with the matching `.bit` (leave Probes empty) → **Close Target** to free `COM5`.
+
+## Wiring Summary
+
+Full visual **2×6 Pmod diagrams** and safety checks live in **[docs/WIRING_GUIDE.md](docs/WIRING_GUIDE.md)**.
+
+| Peripheral | Pmod Header | Key Rule |
+|---|---|---|
+| **INMP441** microphone | `JA1–JA6` (`J1/L2/J2/G2`) | **3.3 V** only; `SD` has internal pulldown |
+| **LCD1602** I²C (`0x27`) | `JB1–JB2, JB5–JB6` (`A14/A16`) | Open-drain, **3.3 V pull-ups only** |
+| **MAX98357A** + 8 Ω speaker | `JC1–JC5` *(default)* or `JA7–JA11` *(`legacy-ja`)* | External **5 V** `VIN` + common `GND`; speaker across `+`/`-` |
+| **Controls & LEDs** | On-board | `BTNU` reset · `BTNC` PTT · `SW0` `0`=PTT/`1`=VAD · `LD0–LD4` status |
 
 ## Project Structure
 
 ```text
 project_voicebridge_1/
-├── README.md                    # Overview, structure, Vivado GUI & host quickstart
-├── AGENTS.md                    # Project rules, current state, and next steps
-├── program.cmd                  # Main Windows CLI launcher (--ports/--doctor/--warmup/--cli/--start)
-├── gui.cmd                      # Native Windows Rust desktop GUI launcher (no HTML/WebView)
-├── docs/                        # Crucial documentation & specifications
-│   ├── CHALLENGE_SUMMARY.md     # Official Round 1 rules, scoring rubric & kit summary
-│   ├── EXPECTED_BEHAVIOR.md     # Full FPGA/host behavior, LEDs & Stages A–F test checklist
-│   ├── HANDOFF.md               # Native Windows handoff & verification evidence
-│   ├── TODO.md                  # Completion checklist
-│   ├── WIRING_GUIDE.md          # Visual 2×6 Pmod maps, Mermaid diagram & pin tables
-│   └── protocol.md              # Locked UART frame format, commands & golden frames
-├── fpga/                        # Active VoiceBridge RTL, constraints & testbenches
-│   ├── top.sv                   # Top-level integration (LEDs, LCD, session, audio, UART)
-│   ├── vb_session.sv            # PTT/Auto-VAD, session FSM, timeouts & fault codes
-│   ├── vb_audio.sv              # Shared fractional I²S clocks (16 kHz mono)
-│   ├── vb_uart.sv               # 921600 8N1 UART TX/RX
-│   ├── vb_frame.sv              # CRC-16/CCITT-FALSE framed TX/RX
-│   ├── vb_fifo.sv               # Block-RAM capture & playback FIFOs
-│   ├── i2c_lcd.v                # Open-drain PCF8574 (0x27) HD44780 LCD driver
-│   ├── basys3.xdc               # Default pinout: MAX98357 on Pmod JC1–JC4 (jc)
-│   ├── basys3_legacy_ja.xdc     # Alternate pinout: MAX98357 on Pmod JA7–JA10 (legacy-ja)
-│   └── tb/                      # 4 RTL testbenches (tb_audio, tb_i2c_lcd, tb_transport, tb_vad)
-├── gui/                         # Native Windows Rust desktop GUI (eframe/egui + glow)
-│   ├── Cargo.toml               # Zero HTML / browser / WebView dependencies
-│   ├── README.md                # Rust GUI build, test & usage guide
-│   └── src/
-│       ├── main.rs              # Native control panel UI (Unicode Vietnamese + timings)
-│       └── cli.rs               # Spawns/manages server CLI via --cli --watch-stdin
-├── server/                      # Python 3.14 Windows serial & local speech host
-│   ├── __main__.py              # CLI (--ports, --doctor, --warmup, --cli, --start)
-│   ├── bridge.py                # Single-owner serial worker & turn state machine
-│   ├── config.py                # Config loader & validation (default: hy-mt3-flash-1.8b-FLM)
-│   ├── dashboard.py             # Optional loopback-only FastAPI view (--start)
-│   ├── protocol.py              # CRC-16 framing & parser
-│   ├── speech.py                # Lemonade FLM + persistent 16 kHz SAPI + opt-in Google
-│   ├── requirements.txt         # Python dependencies
-│   ├── .env.example             # Optional config overrides (never put secrets here)
-│   ├── README.md                # Host configuration & recovery details
-│   └── tests/                   # 23 unit tests (protocol, bridge, speech, dashboard)
-├── scripts/                     # Build, simulation & optional JTAG helpers
-│   ├── build.ps1 / build.tcl    # Recreate Vivado project & build jc/legacy-ja bitstreams
-│   ├── sim.ps1 / sim.sh         # Run all 4 RTL benches (XSim / Icarus)
-│   ├── program.ps1              # Read-only JTAG list (-ListOnly) or explicit -Wiring program
-│   └── vivado-tools.ps1         # Vivado 2025.2 binary locator
-├── reference/
-│   └── demo_vivado/             # Read-only copy of hardware-verified lab demo (NOT compiled)
-│       ├── README.md            # Key facts inferred & cross-checked against fpga/
-│       ├── rtl/                 # basys3_mic_top.v, i2s_master.v, basys3_mic.xdc, etc.
-│       ├── tb/                  # Original demo testbenches
-│       └── python/              # Original song_cong.py / ghi_am_mp3.py / phat_mp3.py
-├── .github/workflows/           # Hosted CI (Windows Python + Ubuntu Icarus; manual Vivado)
-└── build/                       # Local generated Vivado projects, reports & .bit (gitignored)
-    ├── vivado-jc/               # Default JC project/ & voicebridge-jc.bit
-    ├── vivado-legacy-ja/        # Alternate legacy-JA project/ & voicebridge-legacy-ja.bit
-    └── xsim/                    # Latest XSim simulation logs
+├── README.md                 # You are here
+├── AGENTS.md                 # Project rules, current state & next steps
+├── program.cmd               # Windows CLI launcher
+├── gui.cmd                   # Native Windows Rust GUI launcher
+├── fpga/                     # Basys 3 RTL, XDC pin profiles & testbenches
+│   ├── top.sv  vb_session.sv  vb_audio.sv  vb_uart.sv
+│   ├── vb_frame.sv  vb_fifo.sv  i2c_lcd.v
+│   ├── basys3.xdc  basys3_legacy_ja.xdc
+│   └── tb/                   # 4 RTL simulation testbenches
+├── server/                   # Python 3.14 serial host & speech pipeline
+│   ├── __main__.py  config.py  protocol.py  bridge.py
+│   ├── speech.py  dashboard.py  requirements.txt  .env.example
+│   └── tests/                # 23 unit tests
+├── gui/                      # Native Windows Rust GUI (eframe/egui, no HTML)
+│   ├── Cargo.toml  README.md
+│   └── src/                  # main.rs, cli.rs
+├── scripts/                  # Vivado build/sim/JTAG automation scripts
+├── docs/                     # Guides + simple per-file code reference
+│   ├── README.md             # Docs hub
+│   ├── CHALLENGE_SUMMARY.md  EXPECTED_BEHAVIOR.md  HANDOFF.md
+│   ├── WIRING_GUIDE.md       protocol.md           TODO.md
+│   └── code/                 # One short doc per source file (fpga/ server/ gui/ scripts/)
+├── reference/demo_vivado/    # Read-only copy of lab-verified demo (not compiled)
+├── .github/workflows/        # CI (Windows Python + Ubuntu Icarus; manual Vivado)
+└── build/                    # Local generated Vivado projects & .bit (gitignored)
 ```
 
-> **Note:** `project_voicebridge_1.xpr` at the repo root is an **empty legacy placeholder** targeting the wrong project state — keep it untouched and **do not open it**.
+## Documentation
 
-## Documentation Index
+Browse the full hub at **[docs/README.md](docs/README.md)** or jump straight to a section:
 
-| Document | Purpose |
+| Guides | Per-File Code Reference |
 |---|---|
-| [docs/WIRING_GUIDE.md](docs/WIRING_GUIDE.md) | Visual 2×6 Pmod diagrams, Mermaid power diagram & pin tables |
-| [docs/EXPECTED_BEHAVIOR.md](docs/EXPECTED_BEHAVIOR.md) | Full FPGA/host behavior, LED truth table & Stages A–F checklist |
-| [docs/HANDOFF.md](docs/HANDOFF.md) | Verified Windows status & bring-up notes |
-| [docs/CHALLENGE_SUMMARY.md](docs/CHALLENGE_SUMMARY.md) | Official Round 1 rules, scoring rubric & kit summary |
-| [docs/protocol.md](docs/protocol.md) | Locked UART wire contract & golden frames |
-| [docs/TODO.md](docs/TODO.md) | Completion checklist |
-| [gui/README.md](gui/README.md) | Native Rust desktop GUI (no HTML/WebView) |
-| [server/README.md](server/README.md) | Python host CLI configuration & troubleshooting |
-| [reference/demo_vivado/README.md](reference/demo_vivado/README.md) | Hardware facts inferred from the verified lab demo |
+| [Wiring Guide](docs/WIRING_GUIDE.md) | [Code Reference Index](docs/code/README.md) |
+| [Expected Behavior & Checklist](docs/EXPECTED_BEHAVIOR.md) | [FPGA RTL & XDC (`docs/code/fpga/`)](docs/code/README.md#fpga-fpga) |
+| [Native Windows Handoff](docs/HANDOFF.md) | [Host Server (`docs/code/server/`)](docs/code/README.md#windows-host-server) |
+| [Wire Protocol](docs/protocol.md) | [Native Rust GUI (`docs/code/gui/`)](docs/code/README.md#native-rust-gui-gui) |
+| [Challenge Summary](docs/CHALLENGE_SUMMARY.md) | [Scripts & Launchers (`docs/code/scripts/`)](docs/code/scripts/README.md) |
+| [Completion Checklist](docs/TODO.md) | [Verified Lab Demo Archive](reference/demo_vivado/README.md) |
 
----
+## Verification
 
-## Vivado GUI Guide
-
-All FPGA tasks (**simulation, synthesis, implementation, bitstream generation, timing/DRC inspection, and programming**) can be done interactively in **Vivado 2025.2 GUI**. The host speech pipeline is run separately via **CLI (`program.cmd`)** or the **Native Windows Rust GUI (`gui.cmd`)**.
-
-### Option 1 — Open the pre-generated Vivado project (recommended)
-
-In Vivado GUI, click **File → Project → Open** and choose the project matching your **physical MAX98357A header**:
-
-| Wiring profile | Open this `.xpr` in Vivado GUI | Bitstream output |
-|---|---|---|
-| **Default `jc`** (amp on **JC1–JC4**) | `build\vivado-jc\project\project_voicebridge_1.xpr` | `build\vivado-jc\voicebridge-jc.bit` |
-| **Alternate `legacy-ja`** (amp on **JA7–JA10**, matches [verified lab demo](reference/demo_vivado/README.md)) | `build\vivado-legacy-ja\project\project_voicebridge_1.xpr` | `build\vivado-legacy-ja\voicebridge-legacy-ja.bit` |
-
-> **Do NOT open** `project_voicebridge_1\project_voicebridge_1.xpr` at the repo root — it is empty. Always pick the `.xpr` inside `build\vivado-jc\project\` or `build\vivado-legacy-ja\project\`.
-
-### Option 2 — Create a Vivado project from scratch in GUI (fresh clone)
-
-If `build\` does not exist yet on a new machine:
-
-1. **Create Project → RTL Project** (uncheck "Specify sources at this time", or add below).
-2. **Part:** `xc7a35tcpg236-1` (Digilent Basys 3).
-3. **Add Sources → Design Sources:** add all 7 files from `fpga/`:
-   - `fpga/top.sv`, `fpga/vb_session.sv`, `fpga/vb_audio.sv`, `fpga/vb_uart.sv`, `fpga/vb_frame.sv`, `fpga/vb_fifo.sv`, `fpga/i2c_lcd.v`
-   - Right-click **`top`** → **Set as Top**.
-4. **Add Sources → Constraints:** add **only one** XDC file matching your wiring:
-   - `fpga/basys3.xdc` (MAX98357A on **JC1–JC4**), **OR**
-   - `fpga/basys3_legacy_ja.xdc` (MAX98357A on **JA7–JA10**).
-5. **Add Sources → Simulation Sources:** add all 4 testbenches from `fpga/tb/`:
-   - `tb_audio.sv`, `tb_i2c_lcd.sv`, `tb_transport.sv`, `tb_vad.sv`.
-
-### Running tasks inside Vivado GUI (Flow Navigator)
-
-1. **Simulate:** Under **Simulation → Run Simulation → Run Behavioral Simulation** (right-click a `tb_*` module → *Set as Top* first to run each bench).
-2. **Synthesize:** Click **Run Synthesis**.
-3. **Implement:** Click **Run Implementation** (place & route).
-4. **Generate Bitstream:** Click **Generate Bitstream**.
-5. **Inspect Reports:** Open **Implemented Design** → check **Report Timing Summary** (confirm positive WNS/WHS), **Report DRC** (zero errors), and **Report Utilization**.
-6. **Program Basys 3:**
-   - **Open Hardware Manager → Open Target → Auto Connect** (detects `xc7a35t_0`).
-   - Click **Program Device**, pick `build\vivado-jc\voicebridge-jc.bit` (or `voicebridge-legacy-ja.bit` if wired to lower JA), leave Probes blank, click **Program**.
-   - **Close Target** when finished so the USB port is free for the host CLI/GUI.
-
-*(If you also want to rebuild from scratch via script, `.\scripts\sim.ps1` and `.\scripts\build.ps1 -Stage bitstream -Wiring jc` generate the exact same projects under `build\`.)*
-
----
-
-## Wiring Summary
-
-See **[docs/WIRING_GUIDE.md](docs/WIRING_GUIDE.md)** for full visual 2×6 Pmod diagrams, Mermaid system/power diagram, and pre-power safety checks.
-
-- **INMP441 mic (3.3 V):** `JA1` SCK (`J1`), `JA2` WS (`L2`), `JA3` SD (`J2`, pulldown), `JA4` L/R (`G2`, low), `JA5` GND, `JA6` 3.3 V.
-- **LCD1602 I²C (3.3 V, PCF8574 `0x27`):** `JB1` SCL (`A14`, open-drain + 3.3 V pull-up), `JB2` SDA (`A16`, open-drain + 3.3 V pull-up), `JB5` GND, `JB6` 3.3 V.
-- **MAX98357A amp + 8 Ω speaker:** external **5 V** to `VIN` + common GND (`JC5` or `JA11`), speaker across `+`/`-` (never to GND). **Default `jc`:** `JC1–JC4` (`K17/M18/N17/P18`). **Alternate `legacy-ja`:** `JA7–JA10` (`H1/K2/H2/G3`). Do **not** wire `SD/EN` to FPGA if pulled up to 5 V.
-- **On-board controls:** `BTNU` (`T18`) reset · `BTNC` (`U18`) push-to-talk · `SW0` (`V17`) `0`=PTT / `1`=Auto-VAD · `LD0–LD4` recording / processing / playing / fault / idle.
-
----
-
-## Windows Host Quickstart (CLI or Native Rust GUI)
-
-### 1. One-time Python & Lemonade setup
-
-```powershell
-py -3.14 -m venv server\.venv
-.\server\.venv\Scripts\python.exe -m pip install -r server\requirements.txt
-lemonade --no-discovery pull whisper-v3-turbo-FLM
-lemonade --no-discovery pull hy-mt3-flash-1.8b-FLM
-```
-
-For reliable 921600-baud playback on long replies, set the FTDI port's **Latency Timer** to **2 ms** in Device Manager → Ports → USB Serial Port → Properties → Port Settings → Advanced.
-
-### 2. Run via CLI (`program.cmd`)
-
-```powershell
-.\program.cmd --ports
-
-# Enable fast local Vietnamese -> English translation (hy-mt3-flash-1.8b-FLM):
-$env:VOICEBRIDGE_TRANSLATION = 'lemonade'
-$env:VOICEBRIDGE_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
-$env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
-
-.\program.cmd --doctor   # Read-only check (slots, loaded/pinned state; no serial open)
-.\program.cmd --warmup   # Preload & pin downloaded FLM models + warm 16 kHz SAPI (--no-pin to opt out)
-.\program.cmd --cli      # Terminal JSON-line mode (no web server)
-```
-
-*(Note: `--start` launches the optional loopback-only web status page at `http://127.0.0.1:8765/`; use `--cli` or the native Rust GUI below for a zero-HTML workflow.)*
-
-### 3. Run via Native Windows Rust GUI (`gui.cmd` — zero HTML/WebView)
-
-```powershell
-.\gui.cmd
-```
-
-See [gui/README.md](gui/README.md) for build/test instructions (`cargo test` / `cargo build --release`). The GUI manages `--ports`, `--doctor`, `--warmup`, and live `--cli --watch-stdin` sessions directly with full Vietnamese Unicode rendering and color-coded stage timings.
-
-### Measured warm host latency (local FLM NPU, synthetic in-memory benchmark)
-
-| Translation model | Cold load | Avg VI→EN (8 sentences) | Warm E2E host pipeline (`STT + TR + TTS`) |
-|---|---:|---:|---:|
-| **`hy-mt3-flash-1.8b-FLM` (default)** | **8.2 s** | **321 ms** | **1.36–1.40 s** (`1.04 s` STT + `0.30–0.35 s` TR + `11–13 ms` TTS) |
-| `nemotron3.5-bolt-e4b-FLM` (fallback) | 26.5 s | 1,347 ms | 2.71–3.47 s (`1.32–2.02 s` STT + `1.36–1.44 s` TR + `15–25 ms` TTS) |
-
-These are synthetic host timings, not physical acoustic scores. Measure five fresh Vietnamese sentences from **physical end-of-speech to audible speaker onset** (≤ 3.0 s target) once the board is available — see [docs/EXPECTED_BEHAVIOR.md](docs/EXPECTED_BEHAVIOR.md) Stage F.
-
-### Optional Google Cloud (`--backend google`)
-
-Google Cloud is **opt-in only**, never an automatic fallback. Supply `GOOGLE_CLOUD_ACCESS_TOKEN` (and optionally `GOOGLE_CLOUD_QUOTA_PROJECT`) in the process environment, never in source or `.env`. See [server/README.md](server/README.md).
+| Suite | Status |
+|---|---|
+| Vivado 2025.2 XSim (`scripts\sim.ps1`) | **4/4 PASS** (`tb_audio`, `tb_i2c_lcd`, `tb_transport`, `tb_vad`) |
+| Routed bitstreams (`jc` / `legacy-ja`) | Positive slack (`+0.613 ns` / `+1.112 ns`), zero DRC errors |
+| Python unit tests (`server/tests`) | **23/23 OK** (`compileall` & `pip check` clean) |
+| Native Rust GUI (`gui/`) | **4/4 OK**, release `.exe` built cleanly (0 warnings) |
+| Physical board testing | Pending hardware availability — see [docs/TODO.md](docs/TODO.md) |
