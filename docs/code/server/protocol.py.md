@@ -4,7 +4,7 @@
 
 ## Purpose
 
-Python implementation of the locked VoiceBridge serial framing protocol: sync `A5 5A`, header struct, CRC-16/CCITT-FALSE, and streaming resync parser.
+Python implementation of the locked projectfpga1 serial framing protocol: sync `A5 5A`, header struct, CRC-16/CCITT-FALSE, and streaming resync parser.
 
 ## Key Symbols
 

@@ -399,7 +399,7 @@ class SpeechTests(unittest.TestCase):
         from server import speech
 
         try:
-            first = speech.sapi_wave("VoiceBridge: Tiếng Việt", "", budget(30))
+            first = speech.sapi_wave("projectfpga1: Tiếng Việt", "", budget(30))
             pid1 = speech._sapi_worker.proc.pid
             second = speech.sapi_wave("Hello from persistent SAPI.", "", budget())
             pid2 = speech._sapi_worker.proc.pid

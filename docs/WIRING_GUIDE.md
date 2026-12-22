@@ -1,4 +1,4 @@
-# VoiceBridge Round 1 — Component & Wiring Guide
+# projectfpga1 — Component & Wiring Guide
 
 Step-by-step physical assembly and visual pin-by-pin wiring guide for the **Digilent Basys 3** (`xc7a35tcpg236-1`), verified against [../fpga/basys3.xdc](../fpga/basys3.xdc) (`jc` default) and [../fpga/basys3_legacy_ja.xdc](../fpga/basys3_legacy_ja.xdc) (`legacy-ja` alternate).
 
@@ -6,7 +6,7 @@ Step-by-step physical assembly and visual pin-by-pin wiring guide for the **Digi
 > **Always wire with power OFF and the Micro-USB unplugged.**
 > - **INMP441** and **LCD1602 I²C pull-ups** MUST run at **3.3 V** — never 5 V.
 > - **MAX98357A `VIN`** uses an **external 5 V supply**, sharing a **common GND** with the Basys 3. Never connect `JC6` (or `JA12`) 3.3 V to `VIN`, and do **not** wire `SD/EN` to the FPGA if your amp module pulls `SD/EN` up to 5 V.
-> - Match the programmed bitstream (`voicebridge-jc.bit` vs `voicebridge-legacy-ja.bit`) to the exact header where your MAX98357A is plugged in.
+> - Match the programmed bitstream (`projectfpga1-jc.bit` vs `projectfpga1-legacy-ja.bit`) to the exact header where your MAX98357A is plugged in.
 
 ---
 
@@ -100,7 +100,7 @@ Hold the Basys 3 flat with the **Micro-USB port and power switch at the top**, s
 
 Pick the **one** header that matches the bitstream you plan to program:
 
-- **Option A — Default `jc` (`voicebridge-jc.bit`)** → Basys 3 **`Pmod JC` top row**:
+- **Option A — Default `jc` (`projectfpga1-jc.bit`)** → Basys 3 **`Pmod JC` top row**:
   1. `AMP BCLK` → **`JC1`** (`K17`)
   2. `AMP LRC`  → **`JC2`** (`M18`)
   3. `AMP DIN`  → **`JC3`** (`N17`)
@@ -110,7 +110,7 @@ Pick the **one** header that matches the bitstream you plan to program:
   7. `AMP GAIN` → leave **unconnected** (default 9 dB gain)
   8. `Speaker + / −` → **8 Ω speaker terminals** (one wire to `+`, one wire to `−`; **never** connect either wire to `GND`)
 
-- **Option B — Alternate `legacy-ja` (`voicebridge-legacy-ja.bit`, matches [verified lab demo](../reference/demo_vivado/README.md))** → Basys 3 **`Pmod JA` bottom row**:
+- **Option B — Alternate `legacy-ja` (`projectfpga1-legacy-ja.bit`, matches [verified lab demo](../reference/demo_vivado/README.md))** → Basys 3 **`Pmod JA` bottom row**:
   - Same 8 steps above, using **`JA7` (`BCLK`), `JA8` (`LRC`), `JA9` (`DIN`), `JA10` (`SD/EN`), `JA11` (`GND`)**, leaving **`JA12` (3.3 V) empty**.
 
 ### Step 5 — 30-second pre-power smoke-prevention audit
@@ -121,7 +121,7 @@ Before turning anything on, trace each item with your finger:
 - [ ] **Common ground:** `Basys 3 GND (JC5/JA11)` ↔ `External 5 V PSU (−)` ↔ `MAX98357A GND` all meet on the same breadboard rail.
 - [ ] **3.3 V peripherals:** `INMP441 VDD` is on `JA6` (`3.3 V`), `LCD VCC` is on `JB6` (`3.3 V`), and LCD pull-ups are **3.3 V**.
 - [ ] **Speaker isolated:** Both 8 Ω speaker wires go strictly to `MAX98357A` `+` and `−` (not `GND`).
-- [ ] **Matching bitstream:** Remember whether you used **`JC`** (`voicebridge-jc.bit`) or **lower `JA`** (`voicebridge-legacy-ja.bit`).
+- [ ] **Matching bitstream:** Remember whether you used **`JC`** (`projectfpga1-jc.bit`) or **lower `JA`** (`projectfpga1-legacy-ja.bit`).
 
 ---
 
@@ -183,7 +183,7 @@ flowchart LR
 ```
 
 - **Default `jc` build:** leave the bottom row (`JA7–JA12`) empty.
-- **Alternate `legacy-ja` build (`voicebridge-legacy-ja.bit`):** plug the MAX98357A signals into `JA7–JA11` and leave `JA12` disconnected.
+- **Alternate `legacy-ja` build (`projectfpga1-legacy-ja.bit`):** plug the MAX98357A signals into `JA7–JA11` and leave `JA12` disconnected.
 
 ### Pmod JB — LCD1602 I²C backpack (3.3 V only)
 

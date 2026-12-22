@@ -12,7 +12,7 @@ if (-not $ListOnly -and -not $Wiring) {
 . (Join-Path $PSScriptRoot 'vivado-tools.ps1')
 $vivado = Get-VivadoTool vivado
 $root = Split-Path -Parent $PSScriptRoot
-$tmpTcl = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "voicebridge-jtag-$([System.Guid]::NewGuid().ToString('N')).tcl")
+$tmpTcl = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "projectfpga1-jtag-$([System.Guid]::NewGuid().ToString('N')).tcl")
 
 try {
     if ($ListOnly) {
@@ -21,13 +21,13 @@ open_hw_manager
 connect_hw_server -allow_non_jtag
 open_hw_target
 set devices [get_hw_devices]
-puts "VOICEBRIDGE_JTAG_DEVICES: $devices"
+puts "PROJECTFPGA1_JTAG_DEVICES: $devices"
 close_hw_target
 disconnect_hw_server
 close_hw_manager
 '@
     } else {
-        $bitPath = Join-Path $root "build\vivado-$Wiring\voicebridge-$Wiring.bit"
+        $bitPath = Join-Path $root "build\vivado-$Wiring\projectfpga1-$Wiring.bit"
         if (-not (Test-Path -LiteralPath $bitPath -PathType Leaf)) {
             throw "Bitstream not found: $bitPath. Run .\scripts\build.ps1 -Stage bitstream -Wiring $Wiring first."
         }
@@ -47,7 +47,7 @@ set_property PROGRAM.FILE {$bitTcl} `$dev
 set_property PROBES.FILE {} `$dev
 set_property FULL_PROBES.FILE {} `$dev
 program_hw_devices `$dev
-puts "VOICEBRIDGE_PROGRAMMED: `$dev ($Wiring)"
+puts "PROJECTFPGA1_PROGRAMMED: `$dev ($Wiring)"
 close_hw_target
 disconnect_hw_server
 close_hw_manager

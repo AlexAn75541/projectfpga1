@@ -1,4 +1,4 @@
-# VoiceBridge Chip Challenge 2026 — Round 1 Summary
+# projectfpga1 Chip Challenge 2026 — Round 1 Summary
 
 Concise reference distilled from the official Challenge Brief PDF and the lab hardware-verified demo guide (no binary PDF/DOCX files are committed).
 

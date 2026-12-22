@@ -1,6 +1,6 @@
 <div align="center">
 
-# VoiceBridge Round 1
+# projectfpga1
 
 **Real-time Vietnamese → English voice translator on Digilent Basys 3 FPGA & Windows 11**
 
@@ -17,7 +17,7 @@
 
 ---
 
-VoiceBridge captures Vietnamese speech from an **INMP441 I²S microphone** on a **Basys 3**, streams framed 16 kHz PCM over **921600-baud USB-UART** to a **Windows 11** host running local **AMD Lemonade / FLM NPU** models, and sends translated English speech + text back to the FPGA for playback on a **MAX98357A speaker** and display on a **3.3 V I²C LCD1602**.
+projectfpga1 captures Vietnamese speech from an **INMP441 I²S microphone** on a **Basys 3**, streams framed 16 kHz PCM over **921600-baud USB-UART** to a **Windows 11** host running local **AMD Lemonade / FLM NPU** models, and sends translated English speech + text back to the FPGA for playback on a **MAX98357A speaker** and display on a **3.3 V I²C LCD1602**.
 
 > **Competition rule enforced:** All live audio enters through the INMP441 and exits through the MAX98357A. The Windows host **never** uses a PC microphone or speaker.
 
@@ -72,9 +72,9 @@ lemonade --no-discovery pull hy-mt3-flash-1.8b-FLM
 ### 2. Verify & warm up (no board needed)
 
 ```powershell
-$env:VOICEBRIDGE_TRANSLATION = 'lemonade'
-$env:VOICEBRIDGE_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
-$env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
+$env:PROJECTFPGA1_TRANSLATION = 'lemonade'
+$env:PROJECTFPGA1_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
+$env:PROJECTFPGA1_SAPI_VOICE = 'Microsoft Zira Desktop'
 
 .\program.cmd --ports             # List serial ports & highlight auto-detected Basys 3
 .\program.cmd --devices           # List connected serial COM + USB/FPGA devices (--json optional)
@@ -108,10 +108,10 @@ In Vivado GUI click **File → Project → Open** and pick the `.xpr` matching y
 
 | Wiring Profile | Open This `.xpr` | Generated Bitstream |
 |---|---|---|
-| **Default `jc`** (amp on **JC1–JC4**) | `build\vivado-jc\project\project_voicebridge_1.xpr` | `build\vivado-jc\voicebridge-jc.bit` |
-| **Alternate `legacy-ja`** (amp on **JA7–JA10**, matches [lab demo](reference/demo_vivado/README.md)) | `build\vivado-legacy-ja\project\project_voicebridge_1.xpr` | `build\vivado-legacy-ja\voicebridge-legacy-ja.bit` |
+| **Default `jc`** (amp on **JC1–JC4**) | `build\vivado-jc\project\project_projectfpga1_1.xpr` | `build\vivado-jc\projectfpga1-jc.bit` |
+| **Alternate `legacy-ja`** (amp on **JA7–JA10**, matches [lab demo](reference/demo_vivado/README.md)) | `build\vivado-legacy-ja\project\project_projectfpga1_1.xpr` | `build\vivado-legacy-ja\projectfpga1-legacy-ja.bit` |
 
-> **Warning:** **Do NOT open** `project_voicebridge_1.xpr` in the repository root — it is an empty legacy placeholder.
+> **Warning:** **Do NOT open** `project_projectfpga1_1.xpr` in the repository root — it is an empty legacy placeholder.
 
 ### Fresh clone (create project inside Vivado GUI)
 
@@ -142,7 +142,7 @@ In Vivado GUI click **File → Project → Open** and pick the `.xpr` matching y
 ## Project Structure
 
 ```text
-project_voicebridge_1/
+project_projectfpga1_1/
 ├── README.md                 # You are here
 ├── AGENTS.md                 # Project rules, current state & next steps
 ├── program.cmd               # Windows CLI launcher

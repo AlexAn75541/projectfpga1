@@ -108,7 +108,7 @@ class Config:
         values = {}
         explicit = set()
         for name in cls.__dataclass_fields__:
-            key = "VOICEBRIDGE_" + name.upper()
+            key = "PROJECTFPGA1_" + name.upper()
             default = getattr(defaults, name)
             value = overrides.get(name)
             if value is None:

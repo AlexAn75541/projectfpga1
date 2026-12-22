@@ -17,11 +17,11 @@ Read-only archive of the lab-verified `inmp441_i2s` demo (`basys3_mic_top` + Pyt
    - `amp_sd = ~rst` enables the MAX98357A out of reset.
    - `mic_sd` (`JA3` / `J2`) uses `PULLDOWN TRUE` because INMP441 tri-states `SD` outside active data slots.
 3. **Critical pinout difference (`legacy-ja` vs `jc`):**
-   - This verified demo wired **MAX98357A to lower Pmod JA (`JA7–JA11`)** (`H1`, `K2`, `H2`, `G3`, `GND`), matching VoiceBridge's `-Wiring legacy-ja` profile (`fpga/basys3_legacy_ja.xdc`).
-   - VoiceBridge's default `-Wiring jc` profile (`fpga/basys3.xdc`) places the amp on **Pmod JC (`JC1–JC5`)** (`K17`, `M18`, `N17`, `P18`, `GND`).
+   - This verified demo wired **MAX98357A to lower Pmod JA (`JA7–JA11`)** (`H1`, `K2`, `H2`, `G3`, `GND`), matching projectfpga1's `-Wiring legacy-ja` profile (`fpga/basys3_legacy_ja.xdc`).
+   - projectfpga1's default `-Wiring jc` profile (`fpga/basys3.xdc`) places the amp on **Pmod JC (`JC1–JC5`)** (`K17`, `M18`, `N17`, `P18`, `GND`).
    - Always confirm the physical header before programming: use `scripts\program.ps1 -Wiring jc` or `-Wiring legacy-ja`.
 4. **Difference in transport design:**
    - The demo runs **48.828 kHz** / **2 Mbaud** raw 3-byte self-sync packets with credit bytes (`0x4B`).
-   - VoiceBridge Round 1 uses **16 kHz PCM16 LE** / **921600 baud 8N1** CRC-16/CCITT-FALSE framed turns (`docs/protocol.md`) with bounded stop-and-wait ACKs, PTT/Auto-VAD, and HD44780 I²C LCD paging.
+   - projectfpga1 uses **16 kHz PCM16 LE** / **921600 baud 8N1** CRC-16/CCITT-FALSE framed turns (`docs/protocol.md`) with bounded stop-and-wait ACKs, PTT/Auto-VAD, and HD44780 I²C LCD paging.
 5. **Known demo guide note:**
    - After power-on or reset, the INMP441 microphone needs ~85 ms to settle before audio stabilizes; brief initial activity is normal.

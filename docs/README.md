@@ -1,6 +1,6 @@
 # Documentation Hub
 
-Everything for **VoiceBridge Round 1** lives here — organized into **Guides** and a simple **Per-File Code Reference**.
+Everything for **projectfpga1** lives here — organized into **Guides** and a simple **Per-File Code Reference**.
 
 ## Guides
 

@@ -1,8 +1,8 @@
 [package]
-name = "voicebridge-gui"
+name = "projectfpga1"
 version = "0.2.0"
 edition = "2024"
-description = "Lightweight native Windows Material 3 desktop GUI (Slint) for the VoiceBridge Round 1 CLI host."
+description = "Lightweight native Windows Material 3 desktop GUI (Slint) for projectfpga1."
 
 [dependencies]
 slint = { version = "1.19", default-features = false, features = [

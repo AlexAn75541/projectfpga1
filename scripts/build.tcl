@@ -1,5 +1,5 @@
 # Run by scripts/build.ps1 in a dedicated, Windows-local output directory.
-proc build_voicebridge {argv} {
+proc build_projectfpga1 {argv} {
     if {[llength $argv] != 3} {error "Usage: build.tcl -tclargs jc|legacy-ja synth|bitstream jobs"}
     lassign $argv wiring stage jobs
     if {$wiring ni {jc legacy-ja} || $stage ni {synth bitstream} ||
@@ -16,7 +16,7 @@ proc build_voicebridge {argv} {
     if {![llength $sources]} {error "No RTL in $rtl"}
     if {![llength [get_parts -quiet $part]]} {error "Vivado Artix-7 support missing: $part"}
 
-    create_project project_voicebridge_1 [file join $out project] -part $part -force
+    create_project project_projectfpga1_1 [file join $out project] -part $part -force
     set_property target_language Verilog [current_project]
     add_files -norecurse -fileset sources_1 $sources
     set xdc [expr {$wiring eq "jc" ? "basys3.xdc" : "basys3_legacy_ja.xdc"}]
@@ -50,13 +50,13 @@ proc build_voicebridge {argv} {
         set path [get_timing_paths -quiet -delay_type $kind -max_paths 1]
         if {![llength $path]} {error "No constrained $kind timing path found. See timing.rpt."}
         set slack [get_property SLACK $path]
-        puts "VOICEBRIDGE $kind worst slack: $slack ns"
+        puts "PROJECTFPGA1 $kind worst slack: $slack ns"
         if {$slack < 0} {error "Negative $kind slack ($slack ns). See timing.rpt."}
     }
-    write_bitstream -force [file join $out voicebridge-${wiring}.bit]
+    write_bitstream -force [file join $out projectfpga1-${wiring}.bit]
 }
 
-if {[catch {build_voicebridge $argv} message details]} {
+if {[catch {build_projectfpga1 $argv} message details]} {
     puts stderr [dict get $details -errorinfo]
     exit 1
 }

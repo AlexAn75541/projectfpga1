@@ -10,7 +10,7 @@ _REDACT_RE = re.compile(
     r"(?i)((?:api[_-]?key|access[_-]?token|authorization)\s*[:=]\s*(?:Bearer\s+)?)\S+|(Bearer\s+)\S+"
 )
 _TRUE_VALUES = {"1", "true", "yes", "on"}
-_HANDLER_TAG = "_voicebridge_managed"
+_HANDLER_TAG = "_projectfpga1_managed"
 
 
 class _SecretRedactingFilter(logging.Filter):
@@ -58,7 +58,7 @@ def setup_logging(
     log_dir: str | Path | None = None,
     log_file: str | Path | None = None,
 ) -> Path | None:
-    enabled = bool(debug or parse_bool_env("VOICEBRIDGE_DEBUG"))
+    enabled = bool(debug or parse_bool_env("PROJECTFPGA1_DEBUG"))
     close_logging()
 
     root = logging.getLogger()
@@ -92,11 +92,11 @@ def setup_logging(
         base_dir = (
             Path(log_dir)
             if log_dir is not None
-            else Path(os.environ.get("VOICEBRIDGE_LOG_DIR") or (Path(__file__).resolve().parent.parent / "logs"))
+            else Path(os.environ.get("PROJECTFPGA1_LOG_DIR") or (Path(__file__).resolve().parent.parent / "logs"))
         )
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         safe_mode = re.sub(r"[^A-Za-z0-9_-]", "_", mode or "run")
-        target = base_dir / f"voicebridge-{stamp}-{safe_mode}.log"
+        target = base_dir / f"projectfpga1-{stamp}-{safe_mode}.log"
 
     if target is not None:
         target.parent.mkdir(parents=True, exist_ok=True)

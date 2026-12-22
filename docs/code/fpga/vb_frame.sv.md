@@ -4,7 +4,7 @@
 
 ## Purpose
 
-Implements the VoiceBridge framed transport layer on the FPGA: sync detection (`A5 5A`), payload buffering, length/ASCII validation, byte-gap timeout, and CRC-16/CCITT-FALSE.
+Implements the projectfpga1 framed transport layer on the FPGA: sync detection (`A5 5A`), payload buffering, length/ASCII validation, byte-gap timeout, and CRC-16/CCITT-FALSE.
 
 ## Key Modules
 

@@ -284,7 +284,7 @@ class Bridge:
 
 class SerialWorker(threading.Thread):
     def __init__(self, config, bridge, stop, open_serial=serial.Serial, port_resolver=resolve_port_candidates):
-        super().__init__(name="voicebridge-serial", daemon=True)
+        super().__init__(name="projectfpga1-serial", daemon=True)
         self.config = config
         self.bridge = bridge
         self.stop = stop

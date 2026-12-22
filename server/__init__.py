@@ -1,1 +1,1 @@
-"""VoiceBridge Windows host package."""
+"""projectfpga1 Windows host package."""

@@ -3,11 +3,7 @@ import {
     MaterialWindow,
     MaterialPalette,
     MaterialTypography,
-    MaterialStyleMetrics,
     MaterialText,
-    ElevatedCard,
-    FilledCard,
-    OutlinedCard,
     FilledButton,
     TonalButton,
     OutlineButton,
@@ -38,22 +34,119 @@ export struct TimingMetric {
     tone: int, // 0=normal, 1=good (<=2600ms), 2=warn (<=3000ms), 3=over (>3000ms)
 }
 
+// Strict-sized Material 3 Switch wrapper to prevent layout cross-axis ballooning.
+component CompactSwitch {
+    in_out property <bool> checked;
+    in property <bool> enabled: true;
+    callback checked_state_changed(checked: bool);
+
+    width: 52px;
+    height: 32px;
+    horizontal_stretch: 0;
+    vertical_stretch: 0;
+
+    Switch {
+        width: 52px;
+        height: 32px;
+        checked <=> root.checked;
+        enabled: root.enabled;
+        checked_state_changed(c) => {
+            root.checked_state_changed(c);
+        }
+    }
+}
+
+// Crisp flat Material 3 panel card (avoids ElevatedCard empty-shadow quirk).
+component PanelCard inherits Rectangle {
+    background: MaterialPalette.surface_container_low;
+    border_width: 1px;
+    border_color: MaterialPalette.outline_variant;
+    border_radius: 16px;
+    clip: true;
+
+    @children
+}
+
+// High-contrast M3 Hero Card using tonal surface elevation and a tonal eyebrow chip.
+component HeroCard inherits Rectangle {
+    in property <string> eyebrow;
+    in property <string> body_text;
+    in property <bool> has_content: false;
+    in property <bool> accented: false;
+
+    horizontal_stretch: 1;
+    min_height: 168px;
+    background: root.accented
+        ? MaterialPalette.surface_container_high
+        : MaterialPalette.surface_container;
+    border_width: 1px;
+    border_color: root.accented
+        ? MaterialPalette.primary.with_alpha(45%)
+        : MaterialPalette.outline_variant;
+    border_radius: 16px;
+    clip: true;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: start;
+
+            Rectangle {
+                height: 24px;
+                border_radius: 8px;
+                background: root.accented
+                    ? MaterialPalette.primary_container
+                    : MaterialPalette.surface_container_highest;
+
+                HorizontalLayout {
+                    padding_left: 10px;
+                    padding_right: 10px;
+                    alignment: center;
+
+                    MaterialText {
+                        text: root.eyebrow;
+                        style: MaterialTypography.label_small;
+                        color: root.accented
+                            ? MaterialPalette.on_primary_container
+                            : MaterialPalette.on_surface_variant;
+                        vertical_alignment: center;
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider {}
+
+        MaterialText {
+            text: root.body_text;
+            style: MaterialTypography.title_large;
+            color: root.has_content
+                ? MaterialPalette.on_surface
+                : MaterialPalette.on_surface_variant;
+            wrap: word_wrap;
+            vertical_stretch: 1;
+        }
+    }
+}
+
 component MetricTile inherits Rectangle {
     in property <string> label;
     in property <string> value;
     in property <int> tone: 0;
 
-    min_width: 112px;
-    min_height: 68px;
+    min_width: 104px;
+    height: 72px;
     horizontal_stretch: 1;
     border_radius: 12px;
-    background: root.tone == 1 ? #1b5e20.with_alpha(18%)
-              : root.tone == 2 ? #e65100.with_alpha(18%)
+    background: root.tone == 1 ? MaterialPalette.secondary_container
+              : root.tone == 2 ? MaterialPalette.tertiary_container
               : root.tone == 3 ? MaterialPalette.error_container
-              : MaterialPalette.surface_container_lowest;
+              : MaterialPalette.surface_container;
     border_width: 1px;
-    border_color: root.tone == 1 ? #2e7d32.with_alpha(45%)
-                : root.tone == 2 ? #ef6c00.with_alpha(50%)
+    border_color: root.tone == 1 ? MaterialPalette.secondary.with_alpha(40%)
+                : root.tone == 2 ? MaterialPalette.tertiary.with_alpha(45%)
                 : root.tone == 3 ? MaterialPalette.error
                 : MaterialPalette.outline_variant;
 
@@ -65,26 +158,31 @@ component MetricTile inherits Rectangle {
         MaterialText {
             text: root.label;
             style: MaterialTypography.label_small;
-            color: MaterialPalette.on_surface_variant;
+            color: root.tone == 1 ? MaterialPalette.on_secondary_container
+                 : root.tone == 2 ? MaterialPalette.on_tertiary_container
+                 : root.tone == 3 ? MaterialPalette.on_error_container
+                 : MaterialPalette.on_surface_variant;
+            horizontal_alignment: center;
         }
 
         MaterialText {
             text: root.value;
             style: MaterialTypography.title_medium;
-            color: root.tone == 1 ? (Palette.color_scheme == ColorScheme.dark ? #81c784 : #1b5e20)
-                 : root.tone == 2 ? (Palette.color_scheme == ColorScheme.dark ? #ffb74d : #e65100)
+            color: root.tone == 1 ? MaterialPalette.on_secondary_container
+                 : root.tone == 2 ? MaterialPalette.on_tertiary_container
                  : root.tone == 3 ? MaterialPalette.on_error_container
                  : MaterialPalette.on_surface;
+            horizontal_alignment: center;
         }
     }
 }
 
 export component MainWindow inherits MaterialWindow {
-    title: "VoiceBridge Round 1 — Material 3 Control Panel";
-    preferred_width: 1140px;
-    preferred_height: 760px;
-    min_width: 900px;
-    min_height: 600px;
+    title: "projectfpga1";
+    preferred_width: 1280px;
+    preferred_height: 800px;
+    min_width: 960px;
+    min_height: 640px;
 
     // Theme
     in_out property <bool> dark_mode: true;
@@ -99,6 +197,9 @@ export component MainWindow inherits MaterialWindow {
     in property <string> busy_label: "";
     in property <float> progress_value: 0.0;
     in property <bool> progress_indeterminate: false;
+
+    // Navigation inside left rail
+    in_out property <int> config_tab: 0; // 0=Connect, 1=Models
 
     // Config
     in_out property <int> port_mode_index: 0; // 0=Auto Connect, 1=Manual COM
@@ -161,735 +262,769 @@ export component MainWindow inherits MaterialWindow {
     }
 
     VerticalLayout {
-        // ── Top App Bar ─────────────────────────────────────────────
+        // ── Top App Bar (M3 64dp, scalable centered container) ──────
         Rectangle {
-            height: 68px;
-            background: MaterialPalette.surface_container;
+            height: 64px;
+            background: MaterialPalette.surface;
 
-            HorizontalLayout {
-                padding_left: 20px;
-                padding_right: 20px;
-                spacing: 12px;
-                alignment: start;
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                width: 100%;
+                background: MaterialPalette.outline_variant;
+            }
 
-                // Brand title
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
+            Rectangle {
+                width: min(parent.width, 1440px);
+                height: parent.height;
+                x: (parent.width - self.width) / 2;
 
-                    MaterialText {
-                        text: "VoiceBridge";
-                        style: MaterialTypography.title_large;
-                        color: MaterialPalette.on_surface;
-                    }
+                HorizontalLayout {
+                    padding_left: 20px;
+                    padding_right: 20px;
+                    spacing: 12px;
 
-                    MaterialText {
-                        text: root.direction_index == 0 ? "Basys 3 · VI → EN" : "Basys 3 · EN → VI";
-                        style: MaterialTypography.label_small;
-                        color: MaterialPalette.on_surface_variant;
-                    }
-                }
-
-                // Live status chip
-                Rectangle {
-                    horizontal_stretch: 0;
-                    height: 30px;
-                    y: (parent.height - self.height) / 2;
-                    border_radius: 15px;
-                    background: root.status_tone == 1 ? #1b5e20.with_alpha(26%)
-                              : root.status_tone == 2 ? MaterialPalette.tertiary_container
-                              : root.status_tone == 3 ? MaterialPalette.error_container
-                              : MaterialPalette.surface_container_highest;
-                    border_width: 1px;
-                    border_color: root.status_tone == 1 ? #2e7d32.with_alpha(60%)
-                                : root.status_tone == 2 ? MaterialPalette.tertiary
-                                : root.status_tone == 3 ? MaterialPalette.error
-                                : MaterialPalette.outline_variant;
-
-                    HorizontalLayout {
-                        padding_left: 12px;
-                        padding_right: 12px;
-                        spacing: 6px;
+                    // Left cluster: Brand + status badge
+                    VerticalLayout {
                         alignment: center;
+                        spacing: 2px;
+                        horizontal_stretch: 0;
 
-                        Rectangle {
-                            width: 8px;
-                            height: 8px;
-                            y: (parent.height - self.height) / 2;
-                            border_radius: 4px;
-                            background: root.status_tone == 1 ? #4caf50
-                                      : root.status_tone == 2 ? MaterialPalette.tertiary
-                                      : root.status_tone == 3 ? MaterialPalette.error
-                                      : MaterialPalette.outline;
+                        MaterialText {
+                            text: "projectfpga1";
+                            style: MaterialTypography.title_large;
+                            color: MaterialPalette.on_surface;
                         }
 
                         MaterialText {
-                            text: root.status_badge;
-                            style: MaterialTypography.label_medium;
-                            color: MaterialPalette.on_surface;
-                            vertical_alignment: center;
+                            text: root.direction_index == 0 ? "Basys 3 · VI → EN" : "Basys 3 · EN → VI";
+                            style: MaterialTypography.label_small;
+                            color: MaterialPalette.on_surface_variant;
                         }
                     }
-                }
 
-                // Spacer
-                Rectangle { horizontal_stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal_stretch: 0;
 
-                // Theme switch
-                HorizontalLayout {
-                    spacing: 6px;
-                    alignment: center;
+                        Rectangle {
+                            height: 28px;
+                            border_radius: 14px;
+                            background: root.status_tone == 1 ? MaterialPalette.secondary_container
+                                      : root.status_tone == 2 ? MaterialPalette.tertiary_container
+                                      : root.status_tone == 3 ? MaterialPalette.error_container
+                                      : MaterialPalette.surface_container_highest;
+                            border_width: 1px;
+                            border_color: root.status_tone == 1 ? MaterialPalette.secondary.with_alpha(45%)
+                                        : root.status_tone == 2 ? MaterialPalette.tertiary
+                                        : root.status_tone == 3 ? MaterialPalette.error
+                                        : MaterialPalette.outline_variant;
 
-                    MaterialText {
-                        text: root.dark_mode ? "Dark" : "Light";
-                        style: MaterialTypography.label_small;
-                        color: MaterialPalette.on_surface_variant;
-                        vertical_alignment: center;
-                    }
+                            HorizontalLayout {
+                                padding_left: 12px;
+                                padding_right: 12px;
+                                spacing: 6px;
+                                alignment: center;
 
-                    Switch {
-                        checked <=> root.dark_mode;
-                        checked_state_changed(checked) => {
-                            root.theme_toggled(checked);
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    y: (parent.height - self.height) / 2;
+                                    border_radius: 4px;
+                                    background: root.status_tone == 1 ? MaterialPalette.primary
+                                              : root.status_tone == 2 ? MaterialPalette.tertiary
+                                              : root.status_tone == 3 ? MaterialPalette.error
+                                              : MaterialPalette.outline;
+                                }
+
+                                MaterialText {
+                                    text: root.status_badge;
+                                    style: MaterialTypography.label_medium;
+                                    color: root.status_tone == 1 ? MaterialPalette.on_secondary_container
+                                         : root.status_tone == 2 ? MaterialPalette.on_tertiary_container
+                                         : root.status_tone == 3 ? MaterialPalette.on_error_container
+                                         : MaterialPalette.on_surface;
+                                    vertical_alignment: center;
+                                }
+                            }
                         }
                     }
-                }
 
-                VerticalLayout {
-                    alignment: center;
-                    OutlineButton {
-                        text: "Auto Connect";
-                        enabled: !root.tool_busy;
-                        clicked => { root.auto_connect_scan(); }
+                    // Flex spacer pushing actions cleanly right
+                    Rectangle { horizontal_stretch: 1; }
+
+                    // Right cluster: Theme switch + actions
+                    HorizontalLayout {
+                        spacing: 8px;
+                        horizontal_stretch: 0;
+
+                        VerticalLayout {
+                            alignment: center;
+                            MaterialText {
+                                text: root.dark_mode ? "Dark" : "Light";
+                                style: MaterialTypography.label_small;
+                                color: MaterialPalette.on_surface_variant;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            CompactSwitch {
+                                checked <=> root.dark_mode;
+                                checked_state_changed(checked) => {
+                                    root.theme_toggled(checked);
+                                }
+                            }
+                        }
                     }
-                }
 
-                VerticalLayout {
-                    alignment: center;
-                    OutlineButton {
-                        text: "Doctor";
-                        enabled: !root.tool_busy;
-                        clicked => { root.run_doctor(); }
+                    VerticalLayout {
+                        alignment: center;
+                        OutlineButton {
+                            text: "Auto Connect";
+                            enabled: !root.tool_busy;
+                            clicked => { root.auto_connect_scan(); }
+                        }
                     }
-                }
 
-                VerticalLayout {
-                    alignment: center;
-                    TonalButton {
-                        text: "Warmup";
-                        enabled: !root.tool_busy && !root.session_running;
-                        clicked => { root.run_warmup(); }
+                    VerticalLayout {
+                        alignment: center;
+                        OutlineButton {
+                            text: "Doctor";
+                            enabled: !root.tool_busy;
+                            clicked => { root.run_doctor(); }
+                        }
                     }
-                }
 
-                VerticalLayout {
-                    alignment: center;
-                    FilledButton {
-                        text: root.session_running ? "Stop Session" : "Start Session";
-                        clicked => { root.toggle_session(); }
+                    VerticalLayout {
+                        alignment: center;
+                        TonalButton {
+                            text: "Warmup";
+                            enabled: !root.tool_busy && !root.session_running;
+                            clicked => { root.run_warmup(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        FilledButton {
+                            text: root.session_running ? "Stop Session" : "Start Session";
+                            clicked => { root.toggle_session(); }
+                        }
                     }
                 }
             }
         }
 
-        // Thin Material 3 activity / 3-second budget bar
+        // Thin activity / 3-second target progress bar
         LinearProgressIndicator {
             width: 100%;
-            height: 4px;
+            height: 3px;
             progress: root.progress_value;
             indeterminate: root.progress_indeterminate;
         }
 
-        // ── Body: Left Config Rail + Main Canvas ────────────────────
-        HorizontalLayout {
+        // ── Main Workspace (M3 expanded centered container, 8dp scale)
+        Rectangle {
             vertical_stretch: 1;
-            padding: 16px;
-            spacing: 16px;
+            background: MaterialPalette.surface_dim;
 
-            // Left Configuration Rail
             Rectangle {
-                width: 316px;
-                horizontal_stretch: 0;
+                width: min(parent.width, 1440px);
+                height: parent.height;
+                x: (parent.width - self.width) / 2;
 
-                ScrollView {
-                    width: 100%;
-                    height: 100%;
-
-                    VerticalLayout {
-                        spacing: 12px;
-                        padding_right: 6px;
-
-                        // Serial Link Card
-                        OutlinedCard {
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 10px;
-
-                                MaterialText {
-                                    text: "Serial Connection";
-                                    style: MaterialTypography.title_small;
-                                    color: MaterialPalette.primary;
-                                }
-
-                                SegmentedButton {
-                                    items: [
-                                        { text: "Auto Connect" },
-                                        { text: "Manual COM" },
-                                    ];
-                                    current_index <=> root.port_mode_index;
-                                }
-
-                                MaterialText {
-                                    text: root.auto_port_hint;
-                                    style: MaterialTypography.body_small;
-                                    color: MaterialPalette.on_surface_variant;
-                                    wrap: word_wrap;
-                                }
-
-                                DropDownMenu {
-                                    label: "Detected COM Port";
-                                    items: root.port_items;
-                                    current_index <=> root.selected_port_index;
-                                    enabled: !root.session_running;
-                                    selected(idx) => { root.port_selected(idx); }
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-
-                                    TextField {
-                                        label: root.port_mode_index == 0 ? "Fallback Port" : "Manual Port";
-                                        text <=> root.port_text;
-                                        enabled: !root.session_running;
-                                        horizontal_stretch: 1;
-                                    }
-
-                                    TextField {
-                                        label: "Baud";
-                                        text <=> root.baud_text;
-                                        enabled: !root.session_running;
-                                        horizontal_stretch: 1;
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-
-                                    MaterialText {
-                                        text: "Verbose debug → logs/";
-                                        style: MaterialTypography.body_small;
-                                        color: MaterialPalette.on_surface_variant;
-                                        vertical_alignment: center;
-                                        horizontal_stretch: 1;
-                                    }
-
-                                    Switch {
-                                        checked <=> root.debug_verbose;
-                                        enabled: !root.session_running;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Speech Pipeline Card
-                        OutlinedCard {
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 10px;
-
-                                MaterialText {
-                                    text: "Speech Pipeline";
-                                    style: MaterialTypography.title_small;
-                                    color: MaterialPalette.primary;
-                                }
-
-                                SegmentedButton {
-                                    items: [
-                                        { text: "Local" },
-                                        { text: "Mock" },
-                                        { text: "Google" },
-                                    ];
-                                    current_index <=> root.backend_index;
-                                    index_changed(idx) => { root.backend_changed(idx); }
-                                }
-
-                                if root.backend_index != 1 : SegmentedButton {
-                                    items: [
-                                        { text: "VI → EN" },
-                                        { text: "EN → VI" },
-                                    ];
-                                    current_index <=> root.direction_index;
-                                }
-
-                                if root.backend_index == 0 : VerticalLayout {
-                                    spacing: 10px;
-
-                                    TextField {
-                                        label: "STT Model (FLM)";
-                                        text <=> root.stt_model;
-                                        enabled: !root.session_running;
-                                    }
-
-                                    TextField {
-                                        label: "Translation Model (FLM)";
-                                        text <=> root.translation_model;
-                                        enabled: !root.session_running;
-                                    }
-
-                                    SegmentedButton {
-                                        items: [
-                                            { text: "SAPI 16k" },
-                                            { text: "Kokoro" },
-                                        ];
-                                        current_index <=> root.tts_index;
-                                        index_changed(idx) => { root.tts_changed(idx); }
-                                    }
-
-                                    TextField {
-                                        label: root.tts_index == 0 ? "SAPI Voice" : "Kokoro Voice";
-                                        text <=> root.voice_text;
-                                        enabled: !root.session_running;
-                                    }
-
-                                    HorizontalDivider {}
-
-                                    MaterialText {
-                                        text: "Lemonade Model Startup";
-                                        style: MaterialTypography.label_medium;
-                                        color: MaterialPalette.primary;
-                                    }
-
-                                    SegmentedButton {
-                                        items: [
-                                            { text: "Auto" },
-                                            { text: "As-Is" },
-                                            { text: "Custom" },
-                                        ];
-                                        current_index <=> root.lemonade_startup_index;
-                                    }
-
-                                    if root.lemonade_startup_index == 0 : MaterialText {
-                                        text: "Auto: pinned, ctx_size=2048 on chat, --pmode turbo on FLM.";
-                                        style: MaterialTypography.body_small;
-                                        color: MaterialPalette.on_surface_variant;
-                                        wrap: word_wrap;
-                                    }
-
-                                    if root.lemonade_startup_index == 1 : MaterialText {
-                                        text: "Leaves Lemonade server & model startup flags as-is.";
-                                        style: MaterialTypography.body_small;
-                                        color: MaterialPalette.on_surface_variant;
-                                        wrap: word_wrap;
-                                    }
-
-                                    if root.lemonade_startup_index == 2 : VerticalLayout {
-                                        spacing: 8px;
-
-                                        TextField {
-                                            label: "Context Size (-1 = default)";
-                                            text <=> root.lemonade_ctx_size;
-                                            enabled: !root.session_running;
-                                        }
-
-                                        TextField {
-                                            label: "FLM Args (safe allowlist)";
-                                            text <=> root.lemonade_flm_args;
-                                            enabled: !root.session_running;
-                                        }
-
-                                        HorizontalLayout {
-                                            spacing: 8px;
-
-                                            MaterialText {
-                                                text: "Pin models in NPU";
-                                                style: MaterialTypography.body_small;
-                                                color: MaterialPalette.on_surface_variant;
-                                                vertical_alignment: center;
-                                                horizontal_stretch: 1;
-                                            }
-
-                                            Switch {
-                                                checked <=> root.lemonade_pin;
-                                                enabled: !root.session_running;
-                                            }
-                                        }
-
-                                        HorizontalLayout {
-                                            spacing: 8px;
-
-                                            MaterialText {
-                                                text: "Save options to Lemonade";
-                                                style: MaterialTypography.body_small;
-                                                color: MaterialPalette.on_surface_variant;
-                                                vertical_alignment: center;
-                                                horizontal_stretch: 1;
-                                            }
-
-                                            Switch {
-                                                checked <=> root.lemonade_save_options;
-                                                enabled: !root.session_running;
-                                            }
-                                        }
-                                    }
-
-                                    HorizontalDivider {}
-
-                                    MaterialText {
-                                        text: "Model Memory (Load / Unload)";
-                                        style: MaterialTypography.label_medium;
-                                        color: MaterialPalette.primary;
-                                    }
-
-                                    MaterialText {
-                                        text: root.model_status_text;
-                                        style: MaterialTypography.label_small;
-                                        color: MaterialPalette.on_surface_variant;
-                                        wrap: word_wrap;
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-
-                                        TonalButton {
-                                            text: "Load All";
-                                            horizontal_stretch: 1;
-                                            enabled: !root.tool_busy && !root.session_running;
-                                            clicked => { root.load_all_models(); }
-                                        }
-
-                                        OutlineButton {
-                                            text: "Unload All";
-                                            horizontal_stretch: 1;
-                                            enabled: !root.tool_busy && !root.session_running;
-                                            clicked => { root.unload_all_models(); }
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-
-                                        OutlineButton {
-                                            text: root.stt_loaded ? "Unload STT" : "Load STT";
-                                            horizontal_stretch: 1;
-                                            enabled: !root.tool_busy && !root.session_running;
-                                            clicked => { root.toggle_stt_model(); }
-                                        }
-
-                                        OutlineButton {
-                                            text: root.tr_loaded ? "Unload TR" : "Load TR";
-                                            horizontal_stretch: 1;
-                                            enabled: !root.tool_busy && !root.session_running;
-                                            clicked => { root.toggle_tr_model(); }
-                                        }
-                                    }
-                                }
-
-                                if root.backend_index == 1 : MaterialText {
-                                    text: "Synthetic silence loopback for UART/LED bring-up only. Never used for scoring.";
-                                    style: MaterialTypography.body_small;
-                                    color: MaterialPalette.on_surface_variant;
-                                    wrap: word_wrap;
-                                }
-
-                                if root.backend_index == 2 : VerticalLayout {
-                                    spacing: 10px;
-
-                                    MaterialText {
-                                        text: "Uploads audio & text to Google Cloud. Token is kept in RAM only and never written to disk.";
-                                        style: MaterialTypography.body_small;
-                                        color: MaterialPalette.error;
-                                        wrap: word_wrap;
-                                    }
-
-                                    TextField {
-                                        label: "OAuth Access Token";
-                                        text <=> root.google_token;
-                                        input_type: InputType.password;
-                                        enabled: !root.session_running;
-                                    }
-
-                                    TextField {
-                                        label: "Quota Project (optional)";
-                                        text <=> root.google_quota_project;
-                                        enabled: !root.session_running;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Hint Card
-                        FilledCard {
-                            VerticalLayout {
-                                padding: 12px;
-                                spacing: 4px;
-
-                                MaterialText {
-                                    text: "FPGA / Vivado Workflow";
-                                    style: MaterialTypography.label_medium;
-                                    color: MaterialPalette.on_surface;
-                                }
-
-                                MaterialText {
-                                    text: "Run simulation, implementation, bitstream & Hardware Manager in Vivado GUI. See README.md.";
-                                    style: MaterialTypography.body_small;
-                                    color: MaterialPalette.on_surface_variant;
-                                    wrap: word_wrap;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Main Content Canvas
-            VerticalLayout {
-                horizontal_stretch: 1;
-                spacing: 12px;
-
-                // Summary Strip
                 HorizontalLayout {
-                    spacing: 10px;
+                    padding: 24px;
+                    spacing: 24px;
 
-                    MaterialText {
-                        text: root.connection_summary;
-                        style: MaterialTypography.body_small;
-                        color: MaterialPalette.on_surface_variant;
-                        vertical_alignment: center;
-                    }
-
-                    Rectangle { horizontal_stretch: 1; }
-
-                    if root.tool_busy : MaterialText {
-                        text: root.busy_label;
-                        style: MaterialTypography.label_medium;
-                        color: MaterialPalette.tertiary;
-                        vertical_alignment: center;
-                    }
-
-                    MaterialText {
-                        text: root.discards_text;
-                        style: MaterialTypography.label_small;
-                        color: MaterialPalette.on_surface_variant;
-                        vertical_alignment: center;
-                    }
-                }
-
-                // Error Banner
-                if root.error_text != "" : Rectangle {
-                    border_radius: 12px;
-                    background: MaterialPalette.error_container;
-
-                    HorizontalLayout {
-                        padding_left: 14px;
-                        padding_right: 14px;
-                        padding_top: 10px;
-                        padding_bottom: 10px;
-
-                        MaterialText {
-                            text: "⚠  " + root.error_text;
-                            style: MaterialTypography.body_medium;
-                            color: MaterialPalette.on_error_container;
-                            wrap: word_wrap;
-                        }
-                    }
-                }
-
-                // Hero Translation Cards (Side-by-Side)
-                HorizontalLayout {
-                    spacing: 12px;
-                    min_height: 150px;
-
-                    ElevatedCard {
-                        horizontal_stretch: 1;
+                    // Left Supporting Pane (tabbed so nothing clips)
+                    PanelCard {
+                        width: 352px;
+                        horizontal_stretch: 0;
 
                         VerticalLayout {
                             padding: 16px;
-                            spacing: 8px;
-
-                            MaterialText {
-                                text: root.direction_index == 0 ? "VIETNAMESE INPUT · INMP441 MIC" : "ENGLISH INPUT · INMP441 MIC";
-                                style: MaterialTypography.label_small;
-                                color: MaterialPalette.on_surface_variant;
-                            }
-
-                            HorizontalDivider {}
-
-                            MaterialText {
-                                text: root.transcript_text;
-                                style: MaterialTypography.title_large;
-                                color: root.has_transcript ? MaterialPalette.on_surface : MaterialPalette.outline;
-                                wrap: word_wrap;
-                                vertical_stretch: 1;
-                            }
-                        }
-                    }
-
-                    ElevatedCard {
-                        horizontal_stretch: 1;
-
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 8px;
-
-                            MaterialText {
-                                text: root.direction_index == 0 ? "ENGLISH OUTPUT · MAX98357A + LCD" : "VIETNAMESE OUTPUT · MAX98357A + LCD";
-                                style: MaterialTypography.label_small;
-                                color: MaterialPalette.primary;
-                            }
-
-                            HorizontalDivider {}
-
-                            MaterialText {
-                                text: root.output_text;
-                                style: MaterialTypography.title_large;
-                                color: root.has_output ? MaterialPalette.on_surface : MaterialPalette.outline;
-                                wrap: word_wrap;
-                                vertical_stretch: 1;
-                            }
-                        }
-                    }
-                }
-
-                // Latency & Stage Diagnostics Card
-                FilledCard {
-                    VerticalLayout {
-                        padding: 14px;
-                        spacing: 10px;
-
-                        HorizontalLayout {
-                            MaterialText {
-                                text: "Host Latency & Stage Timings";
-                                style: MaterialTypography.title_small;
-                                color: MaterialPalette.on_surface;
-                            }
-
-                            Rectangle { horizontal_stretch: 1; }
-
-                            MaterialText {
-                                text: "Target: ≤ 3.0 s physical EOS → speaker onset";
-                                style: MaterialTypography.label_small;
-                                color: MaterialPalette.on_surface_variant;
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            for metric in root.metrics : MetricTile {
-                                label: metric.label;
-                                value: metric.value;
-                                tone: metric.tone;
-                            }
-                        }
-
-                        MaterialText {
-                            text: "* REC_END → PLAY_STARTED is a digital UART marker only, not physical speaker onset.";
-                            style: MaterialTypography.body_small;
-                            color: MaterialPalette.on_surface_variant;
-                        }
-                    }
-                }
-
-                // Tabbed Bottom Card: Turn History | CLI Console
-                OutlinedCard {
-                    vertical_stretch: 1;
-
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
-
-                        HorizontalLayout {
-                            spacing: 10px;
+                            spacing: 12px;
 
                             SegmentedButton {
                                 items: [
-                                    { text: "Turn History (RAM)" },
-                                    { text: "CLI Console" },
+                                    { text: "Connect" },
+                                    { text: "Models" },
                                 ];
-                                current_index <=> root.bottom_tab;
+                                current_index <=> root.config_tab;
+                            }
+
+                            HorizontalDivider {}
+
+                            ScrollView {
+                                vertical_stretch: 1;
+                                horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
+                                content_width: self.visible_width;
+                                content_height: rail_content.preferred_height;
+
+                                rail_content := VerticalLayout {
+                                    width: parent.visible_width;
+                                    spacing: 12px;
+                                    padding_right: 4px;
+                                    padding_bottom: 8px;
+
+                                    // ── Tab 0: Connect ──────────────
+                                    if root.config_tab == 0 : VerticalLayout {
+                                        spacing: 12px;
+
+                                        MaterialText {
+                                            text: "Serial Connection";
+                                            style: MaterialTypography.title_small;
+                                            color: MaterialPalette.primary;
+                                        }
+
+                                        SegmentedButton {
+                                            items: [
+                                                { text: "Auto Connect" },
+                                                { text: "Manual COM" },
+                                            ];
+                                            current_index <=> root.port_mode_index;
+                                        }
+
+                                        MaterialText {
+                                            text: root.auto_port_hint;
+                                            style: MaterialTypography.body_small;
+                                            color: MaterialPalette.on_surface_variant;
+                                            wrap: word_wrap;
+                                        }
+
+                                        DropDownMenu {
+                                            label: "Detected COM Port";
+                                            items: root.port_items;
+                                            current_index <=> root.selected_port_index;
+                                            enabled: !root.session_running;
+                                            selected(idx) => { root.port_selected(idx); }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            TextField {
+                                                label: root.port_mode_index == 0 ? "Fallback Port" : "Manual Port";
+                                                text <=> root.port_text;
+                                                enabled: !root.session_running;
+                                                horizontal_stretch: 1;
+                                            }
+
+                                            TextField {
+                                                label: "Baud";
+                                                text <=> root.baud_text;
+                                                enabled: !root.session_running;
+                                                horizontal_stretch: 1;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal_stretch: 1;
+                                                MaterialText {
+                                                    text: "Verbose debug → logs/";
+                                                    style: MaterialTypography.body_small;
+                                                    color: MaterialPalette.on_surface_variant;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                CompactSwitch {
+                                                    checked <=> root.debug_verbose;
+                                                    enabled: !root.session_running;
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalDivider {}
+
+                                        MaterialText {
+                                            text: "Backend & Direction";
+                                            style: MaterialTypography.title_small;
+                                            color: MaterialPalette.primary;
+                                        }
+
+                                        SegmentedButton {
+                                            items: [
+                                                { text: "Local" },
+                                                { text: "Mock" },
+                                                { text: "Google" },
+                                            ];
+                                            current_index <=> root.backend_index;
+                                            index_changed(idx) => { root.backend_changed(idx); }
+                                        }
+
+                                        if root.backend_index != 1 : SegmentedButton {
+                                            items: [
+                                                { text: "VI → EN" },
+                                                { text: "EN → VI" },
+                                            ];
+                                            current_index <=> root.direction_index;
+                                        }
+
+                                        if root.backend_index == 1 : MaterialText {
+                                            text: "Synthetic silence loopback for UART/LED bring-up only. Never used for scoring.";
+                                            style: MaterialTypography.body_small;
+                                            color: MaterialPalette.on_surface_variant;
+                                            wrap: word_wrap;
+                                        }
+
+                                        if root.backend_index == 2 : VerticalLayout {
+                                            spacing: 8px;
+
+                                            MaterialText {
+                                                text: "Uploads audio & text to Google Cloud. Token stays in RAM only.";
+                                                style: MaterialTypography.body_small;
+                                                color: MaterialPalette.error;
+                                                wrap: word_wrap;
+                                            }
+
+                                            TextField {
+                                                label: "OAuth Access Token";
+                                                text <=> root.google_token;
+                                                input_type: InputType.password;
+                                                enabled: !root.session_running;
+                                            }
+
+                                            TextField {
+                                                label: "Quota Project (optional)";
+                                                text <=> root.google_quota_project;
+                                                enabled: !root.session_running;
+                                            }
+                                        }
+                                    }
+
+                                    // ── Tab 1: Models ───────────────
+                                    if root.config_tab == 1 : VerticalLayout {
+                                        spacing: 12px;
+
+                                        MaterialText {
+                                            text: "Lemonade FLM & TTS";
+                                            style: MaterialTypography.title_small;
+                                            color: MaterialPalette.primary;
+                                        }
+
+                                        TextField {
+                                            label: "STT Model (FLM)";
+                                            text <=> root.stt_model;
+                                            enabled: !root.session_running;
+                                        }
+
+                                        TextField {
+                                            label: "Translation Model (FLM)";
+                                            text <=> root.translation_model;
+                                            enabled: !root.session_running;
+                                        }
+
+                                        SegmentedButton {
+                                            items: [
+                                                { text: "SAPI 16k" },
+                                                { text: "Kokoro" },
+                                            ];
+                                            current_index <=> root.tts_index;
+                                            index_changed(idx) => { root.tts_changed(idx); }
+                                        }
+
+                                        TextField {
+                                            label: root.tts_index == 0 ? "SAPI Voice" : "Kokoro Voice";
+                                            text <=> root.voice_text;
+                                            enabled: !root.session_running;
+                                        }
+
+                                        HorizontalDivider {}
+
+                                        MaterialText {
+                                            text: "Model Startup Flags";
+                                            style: MaterialTypography.label_medium;
+                                            color: MaterialPalette.primary;
+                                        }
+
+                                        SegmentedButton {
+                                            items: [
+                                                { text: "Auto" },
+                                                { text: "As-Is" },
+                                                { text: "Custom" },
+                                            ];
+                                            current_index <=> root.lemonade_startup_index;
+                                        }
+
+                                        if root.lemonade_startup_index == 0 : MaterialText {
+                                            text: "Auto: pinned, ctx_size=2048 on chat, --pmode turbo on FLM.";
+                                            style: MaterialTypography.body_small;
+                                            color: MaterialPalette.on_surface_variant;
+                                            wrap: word_wrap;
+                                        }
+
+                                        if root.lemonade_startup_index == 1 : MaterialText {
+                                            text: "Leaves Lemonade server & model startup flags as-is.";
+                                            style: MaterialTypography.body_small;
+                                            color: MaterialPalette.on_surface_variant;
+                                            wrap: word_wrap;
+                                        }
+
+                                        if root.lemonade_startup_index == 2 : VerticalLayout {
+                                            spacing: 8px;
+
+                                            TextField {
+                                                label: "Context Size (-1 = default)";
+                                                text <=> root.lemonade_ctx_size;
+                                                enabled: !root.session_running;
+                                            }
+
+                                            TextField {
+                                                label: "FLM Args (safe allowlist)";
+                                                text <=> root.lemonade_flm_args;
+                                                enabled: !root.session_running;
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    horizontal_stretch: 1;
+                                                    MaterialText {
+                                                        text: "Pin models in NPU";
+                                                        style: MaterialTypography.body_small;
+                                                        color: MaterialPalette.on_surface_variant;
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    CompactSwitch {
+                                                        checked <=> root.lemonade_pin;
+                                                        enabled: !root.session_running;
+                                                    }
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    horizontal_stretch: 1;
+                                                    MaterialText {
+                                                        text: "Save options to Lemonade";
+                                                        style: MaterialTypography.body_small;
+                                                        color: MaterialPalette.on_surface_variant;
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    CompactSwitch {
+                                                        checked <=> root.lemonade_save_options;
+                                                        enabled: !root.session_running;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalDivider {}
+
+                                        MaterialText {
+                                            text: "Model Memory (Load / Unload)";
+                                            style: MaterialTypography.label_medium;
+                                            color: MaterialPalette.primary;
+                                        }
+
+                                        MaterialText {
+                                            text: root.model_status_text;
+                                            style: MaterialTypography.label_small;
+                                            color: MaterialPalette.on_surface_variant;
+                                            wrap: word_wrap;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            TonalButton {
+                                                text: "Load All";
+                                                horizontal_stretch: 1;
+                                                enabled: !root.tool_busy && !root.session_running;
+                                                clicked => { root.load_all_models(); }
+                                            }
+
+                                            OutlineButton {
+                                                text: "Unload All";
+                                                horizontal_stretch: 1;
+                                                enabled: !root.tool_busy && !root.session_running;
+                                                clicked => { root.unload_all_models(); }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            OutlineButton {
+                                                text: root.stt_loaded ? "Unload STT" : "Load STT";
+                                                horizontal_stretch: 1;
+                                                enabled: !root.tool_busy && !root.session_running;
+                                                clicked => { root.toggle_stt_model(); }
+                                            }
+
+                                            OutlineButton {
+                                                text: root.tr_loaded ? "Unload TR" : "Load TR";
+                                                horizontal_stretch: 1;
+                                                enabled: !root.tool_busy && !root.session_running;
+                                                clicked => { root.toggle_tr_model(); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider {}
+
+                            MaterialText {
+                                text: "Vivado GUI: open build\\vivado-<jc|legacy-ja>\\project";
+                                style: MaterialTypography.label_small;
+                                color: MaterialPalette.on_surface_variant;
+                                wrap: word_wrap;
+                            }
+                        }
+                    }
+
+                    // Right Main Canvas
+                    VerticalLayout {
+                        horizontal_stretch: 1;
+                        spacing: 16px;
+
+                        // Summary Strip
+                        HorizontalLayout {
+                            spacing: 12px;
+
+                            MaterialText {
+                                text: root.connection_summary;
+                                style: MaterialTypography.body_small;
+                                color: MaterialPalette.on_surface_variant;
+                                vertical_alignment: center;
                             }
 
                             Rectangle { horizontal_stretch: 1; }
 
-                            TextButton {
-                                text: root.bottom_tab == 0 ? "Clear History" : "Clear Log";
-                                clicked => {
-                                    if root.bottom_tab == 0 {
-                                        root.clear_history();
-                                    } else {
-                                        root.clear_logs();
-                                    }
+                            if root.tool_busy : MaterialText {
+                                text: root.busy_label;
+                                style: MaterialTypography.label_medium;
+                                color: MaterialPalette.tertiary;
+                                vertical_alignment: center;
+                            }
+
+                            MaterialText {
+                                text: root.discards_text;
+                                style: MaterialTypography.label_small;
+                                color: MaterialPalette.on_surface_variant;
+                                vertical_alignment: center;
+                            }
+                        }
+
+                        // Error Banner
+                        if root.error_text != "" : Rectangle {
+                            border_radius: 12px;
+                            background: MaterialPalette.error_container;
+                            border_width: 1px;
+                            border_color: MaterialPalette.error.with_alpha(50%);
+
+                            HorizontalLayout {
+                                padding_left: 16px;
+                                padding_right: 16px;
+                                padding_top: 10px;
+                                padding_bottom: 10px;
+
+                                MaterialText {
+                                    text: "Error: " + root.error_text;
+                                    style: MaterialTypography.body_medium;
+                                    color: MaterialPalette.on_error_container;
+                                    wrap: word_wrap;
                                 }
                             }
                         }
 
-                        if root.bottom_tab == 0 : ScrollView {
+                        // Hero Translation Cards (Side-by-Side, high contrast)
+                        HorizontalLayout {
+                            spacing: 16px;
+
+                            HeroCard {
+                                eyebrow: root.direction_index == 0
+                                    ? "VIETNAMESE INPUT · INMP441 MIC"
+                                    : "ENGLISH INPUT · INMP441 MIC";
+                                body_text: root.transcript_text;
+                                has_content: root.has_transcript;
+                                accented: false;
+                            }
+
+                            HeroCard {
+                                eyebrow: root.direction_index == 0
+                                    ? "ENGLISH OUTPUT · MAX98357A + LCD"
+                                    : "VIETNAMESE OUTPUT · MAX98357A + LCD";
+                                body_text: root.output_text;
+                                has_content: root.has_output;
+                                accented: true;
+                            }
+                        }
+
+                        // Latency & Stage Diagnostics Card
+                        PanelCard {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
+
+                                HorizontalLayout {
+                                    MaterialText {
+                                        text: "Host Latency & Stage Timings";
+                                        style: MaterialTypography.title_small;
+                                        color: MaterialPalette.on_surface;
+                                    }
+
+                                    Rectangle { horizontal_stretch: 1; }
+
+                                    MaterialText {
+                                        text: "Target: ≤ 3.0 s physical EOS → speaker onset";
+                                        style: MaterialTypography.label_small;
+                                        color: MaterialPalette.on_surface_variant;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    for metric in root.metrics : MetricTile {
+                                        label: metric.label;
+                                        value: metric.value;
+                                        tone: metric.tone;
+                                    }
+                                }
+
+                                MaterialText {
+                                    text: "* REC_END → PLAY_STARTED is a digital UART marker only, not physical speaker onset.";
+                                    style: MaterialTypography.body_small;
+                                    color: MaterialPalette.on_surface_variant;
+                                }
+                            }
+                        }
+
+                        // Tabbed Bottom Card: Turn History | CLI Console
+                        PanelCard {
                             vertical_stretch: 1;
 
                             VerticalLayout {
-                                spacing: 8px;
-                                padding_right: 6px;
+                                padding: 16px;
+                                spacing: 12px;
 
-                                if root.history_items.length == 0 : MaterialText {
-                                    text: "No completed turns yet. Start a session and speak into the Basys 3 microphone.";
-                                    style: MaterialTypography.body_medium;
-                                    color: MaterialPalette.on_surface_variant;
-                                    wrap: word_wrap;
+                                HorizontalLayout {
+                                    spacing: 12px;
+
+                                    SegmentedButton {
+                                        items: [
+                                            { text: "Turn History (RAM)" },
+                                            { text: "CLI Console" },
+                                        ];
+                                        current_index <=> root.bottom_tab;
+                                    }
+
+                                    Rectangle { horizontal_stretch: 1; }
+
+                                    TextButton {
+                                        text: root.bottom_tab == 0 ? "Clear History" : "Clear Log";
+                                        clicked => {
+                                            if root.bottom_tab == 0 {
+                                                root.clear_history();
+                                            } else {
+                                                root.clear_logs();
+                                            }
+                                        }
+                                    }
                                 }
 
-                                for item in root.history_items : FilledCard {
-                                    VerticalLayout {
-                                        padding: 12px;
-                                        spacing: 4px;
+                                if root.bottom_tab == 0 : ScrollView {
+                                    vertical_stretch: 1;
+                                    horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
+                                    content_width: self.visible_width;
+                                    content_height: history_box.preferred_height;
 
-                                        HorizontalLayout {
-                                            MaterialText {
-                                                text: "Turn #" + item.turn;
-                                                style: MaterialTypography.label_medium;
-                                                color: MaterialPalette.primary;
-                                            }
-                                            if item.timing_badge != "" : MaterialText {
-                                                text: "  ·  " + item.timing_badge;
-                                                style: MaterialTypography.label_medium;
-                                                color: MaterialPalette.on_surface_variant;
-                                            }
-                                            Rectangle { horizontal_stretch: 1; }
-                                            MaterialText {
-                                                text: item.updated_at;
-                                                style: MaterialTypography.label_small;
-                                                color: MaterialPalette.on_surface_variant;
-                                            }
-                                        }
+                                    history_box := VerticalLayout {
+                                        width: parent.visible_width;
+                                        spacing: 8px;
+                                        padding_right: 4px;
 
-                                        MaterialText {
-                                            text: "IN: " + item.transcript;
-                                            style: MaterialTypography.body_medium;
-                                            color: MaterialPalette.on_surface;
-                                            wrap: word_wrap;
-                                        }
-
-                                        MaterialText {
-                                            text: "OUT: " + item.output;
+                                        if root.history_items.length == 0 : MaterialText {
+                                            text: "No completed turns yet. Start a session and speak into the Basys 3 microphone.";
                                             style: MaterialTypography.body_medium;
                                             color: MaterialPalette.on_surface_variant;
                                             wrap: word_wrap;
                                         }
+
+                                        for item in root.history_items : Rectangle {
+                                            border_radius: 12px;
+                                            background: MaterialPalette.surface_container;
+                                            border_width: 1px;
+                                            border_color: MaterialPalette.outline_variant;
+
+                                            VerticalLayout {
+                                                padding: 12px;
+                                                spacing: 4px;
+
+                                                HorizontalLayout {
+                                                    MaterialText {
+                                                        text: "Turn #" + item.turn;
+                                                        style: MaterialTypography.label_medium;
+                                                        color: MaterialPalette.primary;
+                                                    }
+                                                    if item.timing_badge != "" : MaterialText {
+                                                        text: "  ·  " + item.timing_badge;
+                                                        style: MaterialTypography.label_medium;
+                                                        color: MaterialPalette.on_surface_variant;
+                                                    }
+                                                    Rectangle { horizontal_stretch: 1; }
+                                                    MaterialText {
+                                                        text: item.updated_at;
+                                                        style: MaterialTypography.label_small;
+                                                        color: MaterialPalette.on_surface_variant;
+                                                    }
+                                                }
+
+                                                MaterialText {
+                                                    text: "IN: " + item.transcript;
+                                                    style: MaterialTypography.body_medium;
+                                                    color: MaterialPalette.on_surface;
+                                                    wrap: word_wrap;
+                                                }
+
+                                                MaterialText {
+                                                    text: "OUT: " + item.output;
+                                                    style: MaterialTypography.body_medium;
+                                                    color: MaterialPalette.on_surface_variant;
+                                                    wrap: word_wrap;
+                                                }
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                        }
 
-                        if root.bottom_tab == 1 : ScrollView {
-                            vertical_stretch: 1;
+                                if root.bottom_tab == 1 : ScrollView {
+                                    vertical_stretch: 1;
+                                    content_width: self.visible_width;
+                                    content_height: log_box.preferred_height;
 
-                            VerticalLayout {
-                                padding: 6px;
+                                    log_box := VerticalLayout {
+                                        width: parent.visible_width;
+                                        padding: 8px;
 
-                                Text {
-                                    text: root.log_text;
-                                    font_family: "Consolas";
-                                    font_size: 12px;
-                                    color: MaterialPalette.on_surface_variant;
-                                    wrap: word_wrap;
+                                        Text {
+                                            text: root.log_text;
+                                            font_family: "Consolas";
+                                            font_size: 12px;
+                                            color: MaterialPalette.on_surface_variant;
+                                            wrap: word_wrap;
+                                        }
+                                    }
                                 }
                             }
                         }

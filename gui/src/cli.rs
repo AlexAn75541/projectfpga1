@@ -25,7 +25,7 @@ impl fmt::Display for CliError {
             Self::MissingProjectRoot => {
                 f.write_str("Could not locate server/__main__.py from working directory or executable path")
             }
-            Self::Spawn(err) => write!(f, "Failed to launch VoiceBridge CLI: {err}"),
+            Self::Spawn(err) => write!(f, "Failed to launch projectfpga1 CLI: {err}"),
         }
     }
 }
@@ -350,35 +350,35 @@ fn apply_lemonade_startup_args(cmd: &mut Command, cfg: &SessionConfig) {
         LemonadeStartup::Custom => {
             let ctx = cfg.lemonade_ctx_size.trim();
             if ctx.is_empty() {
-                cmd.env_remove("VOICEBRIDGE_LEMONADE_CTX_SIZE");
+                cmd.env_remove("PROJECTFPGA1_LEMONADE_CTX_SIZE");
             } else {
                 cmd.args(["--lemonade-ctx-size", ctx])
-                    .env("VOICEBRIDGE_LEMONADE_CTX_SIZE", ctx);
+                    .env("PROJECTFPGA1_LEMONADE_CTX_SIZE", ctx);
             }
             let flm = cfg.lemonade_flm_args.trim();
             if flm.is_empty() {
-                cmd.env_remove("VOICEBRIDGE_LEMONADE_FLM_ARGS");
+                cmd.env_remove("PROJECTFPGA1_LEMONADE_FLM_ARGS");
             } else {
                 cmd.args(["--lemonade-flm-args", flm])
-                    .env("VOICEBRIDGE_LEMONADE_FLM_ARGS", flm);
+                    .env("PROJECTFPGA1_LEMONADE_FLM_ARGS", flm);
             }
             if cfg.lemonade_pin {
-                cmd.env("VOICEBRIDGE_LEMONADE_PIN", "1");
+                cmd.env("PROJECTFPGA1_LEMONADE_PIN", "1");
             } else {
-                cmd.arg("--no-pin").env("VOICEBRIDGE_LEMONADE_PIN", "0");
+                cmd.arg("--no-pin").env("PROJECTFPGA1_LEMONADE_PIN", "0");
             }
             if cfg.lemonade_save_options {
                 cmd.arg("--lemonade-save-options")
-                    .env("VOICEBRIDGE_LEMONADE_SAVE_OPTIONS", "1");
+                    .env("PROJECTFPGA1_LEMONADE_SAVE_OPTIONS", "1");
             } else {
-                cmd.env("VOICEBRIDGE_LEMONADE_SAVE_OPTIONS", "0");
+                cmd.env("PROJECTFPGA1_LEMONADE_SAVE_OPTIONS", "0");
             }
         }
         LemonadeStartup::Auto | LemonadeStartup::AsIs => {
-            cmd.env_remove("VOICEBRIDGE_LEMONADE_CTX_SIZE")
-                .env_remove("VOICEBRIDGE_LEMONADE_FLM_ARGS")
-                .env_remove("VOICEBRIDGE_LEMONADE_PIN")
-                .env_remove("VOICEBRIDGE_LEMONADE_SAVE_OPTIONS");
+            cmd.env_remove("PROJECTFPGA1_LEMONADE_CTX_SIZE")
+                .env_remove("PROJECTFPGA1_LEMONADE_FLM_ARGS")
+                .env_remove("PROJECTFPGA1_LEMONADE_PIN")
+                .env_remove("PROJECTFPGA1_LEMONADE_SAVE_OPTIONS");
         }
     }
 }
@@ -395,20 +395,20 @@ pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> C
     match cfg.port_mode {
         PortMode::Auto => {
             cmd.args(["--port", "auto"])
-                .env("VOICEBRIDGE_PORT", "auto");
+                .env("PROJECTFPGA1_PORT", "auto");
             if port.is_empty() {
-                cmd.env_remove("VOICEBRIDGE_FALLBACK_PORT");
+                cmd.env_remove("PROJECTFPGA1_FALLBACK_PORT");
             } else {
                 cmd.args(["--fallback-port", port])
-                    .env("VOICEBRIDGE_FALLBACK_PORT", port);
+                    .env("PROJECTFPGA1_FALLBACK_PORT", port);
             }
         }
         PortMode::Manual => {
             if !port.is_empty() {
                 cmd.args(["--port", port]);
             }
-            cmd.env("VOICEBRIDGE_PORT", port)
-                .env_remove("VOICEBRIDGE_FALLBACK_PORT");
+            cmd.env("PROJECTFPGA1_PORT", port)
+                .env_remove("PROJECTFPGA1_FALLBACK_PORT");
         }
     }
     let baud = cfg.baud.trim();
@@ -424,40 +424,40 @@ pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> C
         cfg.lemonade_startup.as_cli_str(),
     ]);
 
-    cmd.env("VOICEBRIDGE_BAUD", baud)
-        .env("VOICEBRIDGE_TRANSLATION", "lemonade")
-        .env("VOICEBRIDGE_DIRECTION", cfg.direction.as_cli_str())
-        .env("VOICEBRIDGE_SOURCE_LANGUAGE", cfg.direction.source_lang())
-        .env("VOICEBRIDGE_TARGET_LANGUAGE", cfg.direction.target_lang())
+    cmd.env("PROJECTFPGA1_BAUD", baud)
+        .env("PROJECTFPGA1_TRANSLATION", "lemonade")
+        .env("PROJECTFPGA1_DIRECTION", cfg.direction.as_cli_str())
+        .env("PROJECTFPGA1_SOURCE_LANGUAGE", cfg.direction.source_lang())
+        .env("PROJECTFPGA1_TARGET_LANGUAGE", cfg.direction.target_lang())
         .env(
-            "VOICEBRIDGE_LEMONADE_STARTUP",
+            "PROJECTFPGA1_LEMONADE_STARTUP",
             cfg.lemonade_startup.as_cli_str(),
         )
-        .env("VOICEBRIDGE_STT_MODEL", cfg.stt_model.trim())
+        .env("PROJECTFPGA1_STT_MODEL", cfg.stt_model.trim())
         .env(
-            "VOICEBRIDGE_TRANSLATION_MODEL",
+            "PROJECTFPGA1_TRANSLATION_MODEL",
             cfg.translation_model.trim(),
         )
-        .env("VOICEBRIDGE_TTS", cfg.tts.as_cli_str());
+        .env("PROJECTFPGA1_TTS", cfg.tts.as_cli_str());
 
     apply_lemonade_startup_args(&mut cmd, cfg);
 
     match cfg.tts {
         TtsEngine::Sapi => {
-            cmd.env("VOICEBRIDGE_SAPI_VOICE", cfg.voice.trim())
-                .env("VOICEBRIDGE_KOKORO_VOICE", "");
+            cmd.env("PROJECTFPGA1_SAPI_VOICE", cfg.voice.trim())
+                .env("PROJECTFPGA1_KOKORO_VOICE", "");
         }
         TtsEngine::Kokoro => {
-            cmd.env("VOICEBRIDGE_KOKORO_VOICE", cfg.voice.trim())
-                .env("VOICEBRIDGE_SAPI_VOICE", "");
+            cmd.env("PROJECTFPGA1_KOKORO_VOICE", cfg.voice.trim())
+                .env("PROJECTFPGA1_SAPI_VOICE", "");
         }
     }
 
     // Explicitly strip Google credentials unless backend == Google.
     if cfg.debug_verbose {
-        cmd.arg("--debug").env("VOICEBRIDGE_DEBUG", "1");
+        cmd.arg("--debug").env("PROJECTFPGA1_DEBUG", "1");
     } else {
-        cmd.env_remove("VOICEBRIDGE_DEBUG");
+        cmd.env_remove("PROJECTFPGA1_DEBUG");
     }
     cmd.env_remove("GOOGLE_CLOUD_ACCESS_TOKEN")
         .env_remove("GOOGLE_CLOUD_QUOTA_PROJECT");
@@ -545,7 +545,7 @@ where
                     .args(prefix)
                     .args(["-X", "utf8", "-B", "-m", "server", "--ports"]);
                 if cfg.debug_verbose {
-                    c.arg("--debug").env("VOICEBRIDGE_DEBUG", "1");
+                    c.arg("--debug").env("PROJECTFPGA1_DEBUG", "1");
                 }
                 #[cfg(windows)]
                 c.creation_flags(CREATE_NO_WINDOW);
@@ -753,16 +753,16 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(envs.get("VOICEBRIDGE_PORT").cloned().flatten(), Some("COM7".to_string()));
-        assert_eq!(envs.get("VOICEBRIDGE_FALLBACK_PORT").cloned().flatten(), None);
-        assert_eq!(envs.get("VOICEBRIDGE_TRANSLATION").cloned().flatten(), Some("lemonade".to_string()));
-        assert_eq!(envs.get("VOICEBRIDGE_DIRECTION").cloned().flatten(), Some("en-vi".to_string()));
-        assert_eq!(envs.get("VOICEBRIDGE_SOURCE_LANGUAGE").cloned().flatten(), Some("en-US".to_string()));
-        assert_eq!(envs.get("VOICEBRIDGE_TARGET_LANGUAGE").cloned().flatten(), Some("vi-VN".to_string()));
-        assert_eq!(envs.get("VOICEBRIDGE_LEMONADE_STARTUP").cloned().flatten(), Some("asis".to_string()));
-        assert_eq!(envs.get("VOICEBRIDGE_LEMONADE_CTX_SIZE").cloned().flatten(), None);
+        assert_eq!(envs.get("PROJECTFPGA1_PORT").cloned().flatten(), Some("COM7".to_string()));
+        assert_eq!(envs.get("PROJECTFPGA1_FALLBACK_PORT").cloned().flatten(), None);
+        assert_eq!(envs.get("PROJECTFPGA1_TRANSLATION").cloned().flatten(), Some("lemonade".to_string()));
+        assert_eq!(envs.get("PROJECTFPGA1_DIRECTION").cloned().flatten(), Some("en-vi".to_string()));
+        assert_eq!(envs.get("PROJECTFPGA1_SOURCE_LANGUAGE").cloned().flatten(), Some("en-US".to_string()));
+        assert_eq!(envs.get("PROJECTFPGA1_TARGET_LANGUAGE").cloned().flatten(), Some("vi-VN".to_string()));
+        assert_eq!(envs.get("PROJECTFPGA1_LEMONADE_STARTUP").cloned().flatten(), Some("asis".to_string()));
+        assert_eq!(envs.get("PROJECTFPGA1_LEMONADE_CTX_SIZE").cloned().flatten(), None);
         assert_eq!(
-            envs.get("VOICEBRIDGE_TRANSLATION_MODEL")
+            envs.get("PROJECTFPGA1_TRANSLATION_MODEL")
                 .cloned()
                 .flatten(),
             Some("hy-mt3-flash-1.8b-FLM".to_string())
@@ -806,11 +806,11 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(auto_envs.get("VOICEBRIDGE_DEBUG").cloned().flatten(), Some("1".to_string()));
-        assert_eq!(auto_envs.get("VOICEBRIDGE_LEMONADE_PIN").cloned().flatten(), Some("0".to_string()));
-        assert_eq!(auto_envs.get("VOICEBRIDGE_LEMONADE_SAVE_OPTIONS").cloned().flatten(), Some("1".to_string()));
+        assert_eq!(auto_envs.get("PROJECTFPGA1_DEBUG").cloned().flatten(), Some("1".to_string()));
+        assert_eq!(auto_envs.get("PROJECTFPGA1_LEMONADE_PIN").cloned().flatten(), Some("0".to_string()));
+        assert_eq!(auto_envs.get("PROJECTFPGA1_LEMONADE_SAVE_OPTIONS").cloned().flatten(), Some("1".to_string()));
         assert!(!args.contains(&"--debug".to_string()));
-        assert_eq!(envs.get("VOICEBRIDGE_DEBUG").cloned().flatten(), None);
+        assert_eq!(envs.get("PROJECTFPGA1_DEBUG").cloned().flatten(), None);
     }
 
     #[test]

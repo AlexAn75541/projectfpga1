@@ -1,4 +1,4 @@
-# Basys 3 VoiceBridge: default amplifier on Pmod JC.
+# Basys 3 projectfpga1: default amplifier on Pmod JC.
 # Use this file OR basys3_legacy_ja.xdc, never both.
 # Pin reference: Digilent Basys-3-Master.xdc (Basys 3 rev. B).
 set_property CONFIG_VOLTAGE 3.3 [current_design]

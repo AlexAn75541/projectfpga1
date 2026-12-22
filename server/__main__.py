@@ -116,7 +116,7 @@ def doctor(config, pipeline):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="VoiceBridge Windows serial host")
+    parser = argparse.ArgumentParser(description="projectfpga1 Windows serial host")
     modes = parser.add_argument_group("Commands (choose one)")
     modes.add_argument("--start", action="store_true", help="Run the serial host and loopback dashboard")
     modes.add_argument("--cli", action="store_true", help="Run in the terminal without the dashboard (prints turn text)")
@@ -349,7 +349,7 @@ def main(argv=None):
                 pass
             stop.set()
 
-        threading.Thread(target=watch_parent, name="voicebridge-stdin-watch", daemon=True).start()
+        threading.Thread(target=watch_parent, name="projectfpga1-stdin-watch", daemon=True).start()
     worker.start()
     try:
         if args.cli:

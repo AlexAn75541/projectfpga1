@@ -14,7 +14,7 @@ PAGE = """<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VoiceBridge · Local dashboard</title>
+<title>projectfpga1 · Local dashboard</title>
 <style>
   body { font: 1rem/1.55 system-ui, sans-serif; max-width: 50rem; margin: 2rem auto; padding: 0 1rem; background: #f4f6f8; color: #182333; }
   section { background: #fff; border: 1px solid #c9d4de; border-radius: .5rem; padding: .6rem 1rem; margin-block: .75rem; }
@@ -23,7 +23,7 @@ PAGE = """<!doctype html>
 </style>
 <script defer src="/dashboard.js"></script>
 <main>
-  <header><h1>VoiceBridge</h1><p>Read-only dashboard · this computer only</p></header>
+  <header><h1>projectfpga1</h1><p>Read-only dashboard · this computer only</p></header>
   <section><h2>Status</h2><p id="status" class="value" role="status">Connecting…</p></section>
   <section><h2>Transcript</h2><p id="transcript" class="value" dir="auto">—</p></section>
   <section><h2>Speech output</h2><p id="output" class="value" dir="auto">—</p></section>

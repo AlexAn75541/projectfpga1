@@ -1,4 +1,4 @@
-# VoiceBridge Round 1 — Expected Behavior & Verification Guide
+# projectfpga1 — Expected Behavior & Verification Guide
 
 This document defines the exact expected behavior of the **Basys 3 FPGA** (`xc7a35tcpg236-1`, 100 MHz), the **USB-UART protocol**, and the **Windows 11 host** — grounded directly in `fpga/`, `docs/protocol.md`, and `server/` — followed by an ordered checklist to verify everything from simulation through live hardware.
 
@@ -13,7 +13,7 @@ This document defines the exact expected behavior of the **Basys 3 FPGA** (`xc7a
 | Audio I/O ownership | All live audio **enters via INMP441** (I²S left slot, 16 kHz mono signed PCM16 LE) and **exits via MAX98357** (I²S mono duplicated to both left and right slots). The Windows host never opens a PC microphone or speaker. |
 | Serial link | USB-UART (`A18` TX / `B18` RX) at **921600 baud, 8N1, no flow control**. Frames start with sync `A5 5A`, carry `type`, `turn` (mod 256), `seq` (LE u16), `len` (0–512 B), payload, and **CRC-16/CCITT-FALSE** (LE). FTDI VCP **Latency Timer** should be set to **2 ms** (default 16 ms delays stop-and-wait ACKs on long replies). |
 | Default `jc` pinout | INMP441 on **JA1–JA4** (3.3 V, `L/R` driven low = left channel, `SD` has FPGA pulldown). LCD1602 I²C on **JB1 (SCL) / JB2 (SDA)** (open-drain, external **3.3 V pull-ups only**, PCF8574 default addr `0x27`). MAX98357 on **JC1–JC4** (external **5 V** power, common GND, speaker across the two amp outputs; do **not** feed 5 V into `SD/EN` or any Pmod pin). |
-| Alternate `legacy-ja` pinout | Same as `jc`, except MAX98357 is on **JA7–JA10** (`H1`, `K2`, `H2`, `G3`). Program `build\vivado-legacy-ja\voicebridge-legacy-ja.bit` **only** if physically wired to lower JA. |
+| Alternate `legacy-ja` pinout | Same as `jc`, except MAX98357 is on **JA7–JA10** (`H1`, `K2`, `H2`, `G3`). Program `build\vivado-legacy-ja\projectfpga1-legacy-ja.bit` **only** if physically wired to lower JA. |
 | Privacy & backends | Default local inference never leaves `127.0.0.1:13305` (Lemonade) and never auto-downloads models. Google Cloud (`--backend google`) is explicit opt-in only via process environment token. `--backend mock` is synthetic silence for link testing only. |
 | Latency metric | Competition target is **≤ 3.0 s average** from **physical end-of-speech to audible speaker onset** across 5 fresh Vietnamese sentences. Dashboard `REC_END → PLAY_STARTED` is a digital diagnostic only (excludes PTT release / VAD hangover and speaker onset). |
 
@@ -69,12 +69,12 @@ This document defines the exact expected behavior of the **Basys 3 FPGA** (`xc7a
    - FPGA enters `REPLY`: `LD0` **OFF**, `LD1` **ON**.
    - Host records `capture_ms` and switches phase `recording → inference` (`queued → stt → translation → tts`).
 3. **Host inference pipeline:**
-   - **Default (`VOICEBRIDGE_TRANSLATION=placeholder`):** Runs FLM Whisper STT (`whisper-v3-turbo-FLM`), skips translation, prefixes LCD text with `UNTRANSLATED: `, shows `Local · no translation`.
-   - **Local translation (`VOICEBRIDGE_TRANSLATION=lemonade`):** Runs FLM Whisper STT → FLM chat translation (`hy-mt3-flash-1.8b-FLM`, prompt-injection guarded, `max_tokens: 160`, rejects non-`stop` finish reasons; `nemotron3.5-bolt-e4b-FLM` optional fallback) → persistent Windows SAPI worker outputting **16 kHz mono PCM16 directly** to memory.
+   - **Default (`PROJECTFPGA1_TRANSLATION=placeholder`):** Runs FLM Whisper STT (`whisper-v3-turbo-FLM`), skips translation, prefixes LCD text with `UNTRANSLATED: `, shows `Local · no translation`.
+   - **Local translation (`PROJECTFPGA1_TRANSLATION=lemonade`):** Runs FLM Whisper STT → FLM chat translation (`hy-mt3-flash-1.8b-FLM`, prompt-injection guarded, `max_tokens: 160`, rejects non-`stop` finish reasons; `nemotron3.5-bolt-e4b-FLM` optional fallback) → persistent Windows SAPI worker outputting **16 kHz mono PCM16 directly** to memory.
    - **`--backend mock`:** Skips all inference and returns `MOCK - NO TRANSLATION` with 50 ms of silence.
    - **`--backend google`:** Opt-in REST STT → Translate v2 → TTS (LINEAR16 16 kHz) using `GOOGLE_CLOUD_ACCESS_TOKEN`.
 4. **Text & audio playback:**
-   - Host sends `LCD_TEXT` (`0x11`, `seq = 0`, **1–192 printable ASCII bytes**). When translating, `VOICEBRIDGE_SCREEN_FORMAT=both` (default) sends ordered **`IN: <input> | OUT: <output>`** (fairly truncated with `...` only on overflowing sides so both stay visible in order; set `output` for translation only), while TTS speaks **only** the clean English `output`. Vietnamese diacritics are transliterated (`đ/Đ → d/D`, combining marks stripped); dashboard/GUI state preserves full Unicode.
+   - Host sends `LCD_TEXT` (`0x11`, `seq = 0`, **1–192 printable ASCII bytes**). When translating, `PROJECTFPGA1_SCREEN_FORMAT=both` (default) sends ordered **`IN: <input> | OUT: <output>`** (fairly truncated with `...` only on overflowing sides so both stay visible in order; set `output` for translation only), while TTS speaks **only** the clean English `output`. Vietnamese diacritics are transliterated (`đ/Đ → d/D`, combining marks stripped); dashboard/GUI state preserves full Unicode.
    - **LCD paging:** text ≤ 32 chars shows statically across 2 rows (16 chars each, space-padded). Text > 32 chars auto-pages every **2 s** (`PAGE_MS = 2000`) and wraps back to page 0.
    - Host sends `PLAY_PCM` (`0x12`, `seq = 1, 2, …`, up to 512 B) **stop-and-wait**, waiting for matching `ACK` (`0x05`) before sending the next frame. FPGA ACKs only after committing bytes into `play_fifo` (1,024 samples deep = 64 ms).
    - Once **512 samples (32 ms)** are buffered — or immediately when `PLAY_END` arrives for shorter replies — FPGA begins I²S playback, emits `PLAY_STARTED` (`0x06`), turns `LD1` **OFF**, and `LD2` **ON**.
@@ -127,13 +127,13 @@ Run stages **A → F** in order. Do not skip Stage B before powering/programming
 
 # 3. Serial enumeration & Lemonade readiness (does NOT open COM5 or run inference)
 .\program.cmd --ports
-$env:VOICEBRIDGE_TRANSLATION = 'lemonade'
-$env:VOICEBRIDGE_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
-$env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
+$env:PROJECTFPGA1_TRANSLATION = 'lemonade'
+$env:PROJECTFPGA1_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
+$env:PROJECTFPGA1_SAPI_VOICE = 'Microsoft Zira Desktop'
 .\program.cmd --doctor
 .\program.cmd --warmup
 
-# 4. Read-only JTAG detection (expected: VOICEBRIDGE_JTAG_DEVICES: xc7a35t_0)
+# 4. Read-only JTAG detection (expected: PROJECTFPGA1_JTAG_DEVICES: xc7a35t_0)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\program.ps1 -ListOnly
 ```
 
@@ -149,7 +149,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\program.ps1 -ListOnl
 
 ### Stage C — Bitstream programming & power-on check
 
-Program the matching image via CLI (or Vivado Hardware Manager opening `build\vivado-<profile>\project\project_voicebridge_1.xpr` — **never** the empty root `project_voicebridge_1.xpr`):
+Program the matching image via CLI (or Vivado Hardware Manager opening `build\vivado-<profile>\project\project_projectfpga1_1.xpr` — **never** the empty root `project_projectfpga1_1.xpr`):
 
 ```powershell
 # Use -Wiring legacy-ja ONLY if your amp is physically wired to JA7-JA10.
@@ -178,9 +178,9 @@ Open `http://127.0.0.1:8765/`.
 ### Stage E — Live local Vietnamese → English functional tests
 
 ```powershell
-$env:VOICEBRIDGE_TRANSLATION = 'lemonade'
-$env:VOICEBRIDGE_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
-$env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
+$env:PROJECTFPGA1_TRANSLATION = 'lemonade'
+$env:PROJECTFPGA1_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
+$env:PROJECTFPGA1_SAPI_VOICE = 'Microsoft Zira Desktop'
 .\program.cmd --warmup
 .\program.cmd --cli
 # Or launch the native Windows Rust GUI (no HTML/WebView): .\gui.cmd

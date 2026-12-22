@@ -1,4 +1,4 @@
-"""VoiceBridge serial framing; command validation belongs to the turn machine."""
+"""projectfpga1 serial framing; command validation belongs to the turn machine."""
 from binascii import crc_hqx
 from dataclasses import dataclass
 from enum import IntEnum

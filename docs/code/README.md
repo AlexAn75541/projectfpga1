@@ -1,6 +1,6 @@
 # Code Reference
 
-Simple, one-file-per-module documentation for the entire **VoiceBridge Round 1** codebase.
+Simple, one-file-per-module documentation for the entire **projectfpga1** codebase.
 ← Back to [docs/README.md](../README.md) · [Project README](../../README.md)
 
 ## FPGA (`fpga/`)

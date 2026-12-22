@@ -12,7 +12,7 @@ $out = Join-Path $root "build\vivado-$Wiring"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $vivado = Get-VivadoTool vivado
 $script = Join-Path $PSScriptRoot 'build.tcl'
-$artifact = if ($Stage -eq 'bitstream') { "voicebridge-$Wiring.bit" } else { 'synth.dcp' }
+$artifact = if ($Stage -eq 'bitstream') { "projectfpga1-$Wiring.bit" } else { 'synth.dcp' }
 Push-Location -LiteralPath $out
 try {
     # Never leave a previous image looking like the result of a failed rebuild.

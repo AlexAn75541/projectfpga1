@@ -424,7 +424,7 @@ $stdout = [Console]::OpenStandardOutput()
 $br = New-Object System.IO.BinaryReader($stdin)
 $bw = New-Object System.IO.BinaryWriter($stdout)
 try {
-    if ($env:VOICEBRIDGE_CHILD_VOICE) { $null = $synth.SelectVoice($env:VOICEBRIDGE_CHILD_VOICE) }
+    if ($env:PROJECTFPGA1_CHILD_VOICE) { $null = $synth.SelectVoice($env:PROJECTFPGA1_CHILD_VOICE) }
     $bw.Write([int]0x53415049)
     $bw.Flush()
     while ($true) {
@@ -496,7 +496,7 @@ class _SapiWorker:
         windows = os.environ.get("SystemRoot", r"C:\Windows")
         powershell = os.path.join(windows, r"System32\WindowsPowerShell\v1.0\powershell.exe")
         env = {k: v for k, v in os.environ.items() if k not in ("LEMONADE_API_KEY", "GOOGLE_CLOUD_ACCESS_TOKEN")}
-        env["VOICEBRIDGE_CHILD_VOICE"] = voice
+        env["PROJECTFPGA1_CHILD_VOICE"] = voice
         script = base64.b64encode(SAPI_WORKER_SCRIPT.encode("utf-16le")).decode("ascii")
         self.voice = voice
         try:

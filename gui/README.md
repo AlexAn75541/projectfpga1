@@ -1,4 +1,4 @@
-# VoiceBridge Native Rust GUI (Slint + Material Design 3)
+# projectfpga1 Native Rust GUI (Slint + Material Design 3)
 
 Lightweight native Windows desktop control panel built with **Rust 2024 + Slint 1.19 + Material Design 3** — **zero HTML, zero browser, zero WebView, and 0% idle CPU** (event-driven updates via `slint::invoke_from_event_loop`).
 

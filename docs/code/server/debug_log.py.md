@@ -4,7 +4,7 @@
 
 ## Purpose
 
-Configures verbose debug logging with immediate file flushing to `logs/voicebridge-<timestamp>-<mode>.log` (gitignored) and automatic secret redaction.
+Configures verbose debug logging with immediate file flushing to `logs/projectfpga1-<timestamp>-<mode>.log` (gitignored) and automatic secret redaction.
 
 ## Key Symbols
 
@@ -12,7 +12,7 @@ Configures verbose debug logging with immediate file flushing to `logs/voicebrid
 |---|---|
 | `_SecretRedactingFilter` | Redacts `Bearer ...`, `api_key=...`, `access_token=...`, and `authorization=...` values before stderr/file output |
 | `_FlushingFileHandler` | Writes UTF-8 lines and calls `flush()` after every record so crashes never lose trace lines |
-| `setup_logging(debug, mode, log_dir, log_file)` | Enables `DEBUG` level + `logs/` file tracing when `--debug`/`-v`/`--verbose` or `VOICEBRIDGE_DEBUG=1` is set |
+| `setup_logging(debug, mode, log_dir, log_file)` | Enables `DEBUG` level + `logs/` file tracing when `--debug`/`-v`/`--verbose` or `PROJECTFPGA1_DEBUG=1` is set |
 | `log_startup_context(...)` | Logs non-secret config fields, PID, Python version, and secret presence (`present`/`absent`) |
 | `close_logging()` | Flushes and closes managed file handlers on shutdown |
 

@@ -29,12 +29,12 @@ jobs:
       - name: Synthesize, route, check timing and generate bitstream
         shell: powershell
         env:
-          VOICEBRIDGE_WIRING: ${{ inputs.wiring }}
-        run: .\scripts\build.ps1 -Stage bitstream -Wiring $env:VOICEBRIDGE_WIRING
+          PROJECTFPGA1_WIRING: ${{ inputs.wiring }}
+        run: .\scripts\build.ps1 -Stage bitstream -Wiring $env:PROJECTFPGA1_WIRING
       - name: Retain reports and bitstream
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: voicebridge-${{ inputs.wiring }}
+          name: projectfpga1-${{ inputs.wiring }}
           path: |
             build/vivado-*/*.bit
             build/vivado-*/*.rpt

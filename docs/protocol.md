@@ -1,4 +1,4 @@
-# VoiceBridge serial protocol
+# projectfpga1 serial protocol
 
 Both peers use Windows FTDI serial at **921600 baud, 8N1, no RTS/CTS**. Audio is mono,
 16,000 samples/s, signed 16-bit PCM little-endian, with no WAV header on the wire.
