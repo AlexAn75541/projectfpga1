@@ -194,8 +194,53 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(result, ("Hello", audio))
         self.assertEqual(hosts, ["speech.googleapis.com", "translation.googleapis.com", "texttospeech.googleapis.com"])
 
+    def test_lemonade_caches_readiness_and_invalidates_on_post_error(self):
+        meta_calls = 0
+        fail_next = False
+
+        def handler(req):
+            nonlocal meta_calls
+            if req.method == "GET":
+                meta_calls += 1
+                if req.url.path.endswith("/system-info"):
+                    return httpx.Response(200, json={"recipes": {
+                        "flm": {"default_backend": "npu", "backends": {"npu": {"state": "installed"}}}}})
+                return httpx.Response(200, json={"downloaded": True, "recipe": "flm", "labels": ["transcription"]})
+            if fail_next:
+                return httpx.Response(503, json={"error": "reloading"})
+            return httpx.Response(200, json={"text": "Xin chào"})
+
+        engine = Lemonade(Config())
+        with self.run_with_transport(handler):
+            self.assertEqual(engine.transcribe(budget(), b"\x01\x02"), "Xin chào")
+            self.assertEqual(meta_calls, 2)
+            self.assertEqual(engine.transcribe(budget(), b"\x01\x02"), "Xin chào")
+            self.assertEqual(meta_calls, 2)
+            fail_next = True
+            with self.assertRaises(SpeechError):
+                engine.transcribe(budget(), b"\x01\x02")
+            fail_next = False
+            self.assertEqual(engine.transcribe(budget(), b"\x01\x02"), "Xin chào")
+            self.assertEqual(meta_calls, 4)
+
     @unittest.skipUnless(os.name == "nt", "requires Windows SAPI")
     def test_sapi_synthetic_text_to_pcm_without_playback(self):
-        from server.speech import sapi_wave
+        from server import speech
 
-        self.assertTrue(wave_to_pcm(sapi_wave("VoiceBridge: Tiếng Việt", "", budget())))
+        try:
+            first = speech.sapi_wave("VoiceBridge: Tiếng Việt", "", budget())
+            pid1 = speech._sapi_worker.proc.pid
+            second = speech.sapi_wave("Hello from persistent SAPI.", "", budget())
+            pid2 = speech._sapi_worker.proc.pid
+            self.assertEqual(pid1, pid2)
+            for raw in (first, second):
+                with wave.open(io.BytesIO(raw), "rb") as wav:
+                    self.assertEqual((wav.getnchannels(), wav.getsampwidth(), wav.getframerate()), (1, 2, 16000))
+                self.assertTrue(wave_to_pcm(raw))
+            cancelled = Budget(time.monotonic() + 10, threading.Event())
+            cancelled.cancelled.set()
+            with self.assertRaisesRegex(SpeechError, "cancelled"):
+                speech.sapi_wave("Should not run", "", cancelled)
+        finally:
+            speech.close_sapi_worker()
+            self.assertIsNone(speech._sapi_worker)

@@ -39,6 +39,9 @@ def doctor(config, pipeline):
     try:
         health = lemonade.get(budget, "/health")
         print(f"  Version: {health.get('version', '?')}; status: {health.get('status', '?')}")
+        loaded = [f"{m.get('model_name', '?')} ({m.get('status', '?')})"
+                  for m in health.get("all_models_loaded", []) if isinstance(m, dict)]
+        print(f"  Loaded: {', '.join(loaded) if loaded else 'none (cold)'}")
         system = lemonade.get(budget, "/system-info")
         models = [(config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"}, True),
                   (config.tts_model, "tts", {"kokoro"}, config.tts == "kokoro"),
@@ -118,6 +121,10 @@ def main(argv=None):
         from .dashboard import HOST, create_app
 
         app = create_app(state)
+    try:
+        pipeline.warmup()
+    except SpeechError as exc:
+        logging.warning("SAPI warmup failed: %s", exc)
     worker.start()
     try:
         if args.cli:
@@ -136,6 +143,7 @@ def main(argv=None):
     finally:
         stop.set()
         worker.join(timeout=2)
+        pipeline.close()
     return 0
 
 

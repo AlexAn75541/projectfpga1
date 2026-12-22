@@ -1,6 +1,6 @@
 # VoiceBridge Round 1
 
-Vietnamese speech input and English speech/text output using a Digilent Basys 3 and a Windows 11 host. The default bring-up profile uses AMD Lemonade/FLM for Vietnamese recognition and a labeled source echo. Enable the local FLM translator below for Vietnamese → English; the source echo is not a translation. See [AGENTS.md](AGENTS.md) for verified status and remaining work.
+Vietnamese speech input and English speech/text output using a Digilent Basys 3 and a Windows 11 host. The default bring-up profile uses AMD Lemonade/FLM for Vietnamese recognition and a labeled source echo. Enable the local FLM translator below for Vietnamese → English; the source echo is not a translation. See [AGENTS.md](AGENTS.md) for verified status and remaining work, and [EXPECTED_BEHAVIOR.md](EXPECTED_BEHAVIOR.md) for full FPGA/host behavior and staged hardware verification steps.
 
 ```text
  INMP441 ── I²S ──► Basys 3 ── 921600 USB UART ──► Windows 11
@@ -88,7 +88,7 @@ $env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop' # or another installed En
 .\program --start
 ```
 
-Local calls never leave loopback. For a demo, make sure both FLM models are resident if supported and do a warm-up turn; cold start and backend contention can add seconds. A working model is not a latency guarantee. Windows SAPI writes a memory WAV, never to a PC speaker. Optional local TTS: provision `kokoro-v1` and set `VOICEBRIDGE_TTS=kokoro`. See [server/README.md](server/README.md) for configuration and recovery details.
+Local calls never leave loopback. For a demo, make sure both FLM models are resident if supported and do a warm-up turn; cold start and backend contention can add seconds. A working model is not a latency guarantee. Windows SAPI runs in a persistent background worker outputting 16 kHz mono PCM directly to memory (never to a PC speaker), and `--doctor` reports which Lemonade models are currently loaded. Optional local TTS: provision `kokoro-v1` and set `VOICEBRIDGE_TTS=kokoro`. See [server/README.md](server/README.md) for configuration and recovery details.
 
 Google Cloud is **opt-in**, never a silent fallback. With a billing-enabled project and the Speech-to-Text, Cloud Translation, and Text-to-Speech APIs enabled, supply a short-lived OAuth token via `GOOGLE_CLOUD_ACCESS_TOKEN` in the Windows process environment and, when required, set `GOOGLE_CLOUD_QUOTA_PROJECT`. Then run `.\program --start --backend google`. This mode sends audio and text outside the machine; only use it with the speakers’ permission. Do not write credentials into the repository or put them on the FPGA. Confirm with the judges before substituting the local stack for a Google requirement in the challenge brief.
 
@@ -107,7 +107,7 @@ Google Cloud is **opt-in**, never a silent fallback. With a billing-enabled proj
 
 ## Demo verification
 
-Check capture, English playback, LCD, PTT and VAD separately first. In PTT mode, hold BTNC while speaking and release it when finished. Auto-VAD uses DC rejection and a smoothed amplitude threshold, a short pre-roll, and about 200 ms of silence hangover; audio sent to STT remains unfiltered PCM. The FPGA caps recording at 15 seconds. Use PTT in a noisy room. For a latency run, pre-load the model(s), speak five fresh Vietnamese sentences, and time from physical end-of-speech to audible onset for each. Record correctness and the five latency results. Host stage timings and FPGA `PLAY_STARTED` help diagnose latency but do not include PTT release or VAD hangover before `REC_END`, and cannot verify audible onset. Simulation and successful routing are not substitutes for the physical test. One warmed synthetic Windows run took 4.32 s on the host alone (1.76 s STT, 1.44 s translation, 1.07 s TTS), and STT misheard part of the sample. The 3 s target and live accuracy are not yet verified.
+Check capture, English playback, LCD, PTT and VAD separately first. In PTT mode, hold BTNC while speaking and release it when finished. Auto-VAD uses DC rejection and a smoothed amplitude threshold, a short pre-roll, and about 200 ms of silence hangover; audio sent to STT remains unfiltered PCM. The FPGA caps recording at 15 seconds. Use PTT in a noisy room. For a latency run, pre-load the model(s), speak five fresh Vietnamese sentences, and time from physical end-of-speech to audible onset for each. Record correctness and the five latency results. Host stage timings and FPGA `PLAY_STARTED` help diagnose latency but do not include PTT release or VAD hangover before `REC_END`, and cannot verify audible onset. Simulation and successful routing are not substitutes for the physical test. With the persistent 16 kHz SAPI worker and readiness caching, warm synthetic host runs took 2.71–3.47 s (1.32–2.02 s STT, 1.36–1.44 s translation, 0.015–0.025 s TTS; down from 4.32 s with ~1.07 s TTS before optimization). If live latency exceeds the 3 s target, consider pulling a smaller local FLM translation model (e.g., `hy-mt3-flash-1.8b-FLM`) or overlapping STT with capture. The 3 s target and live accuracy are not yet verified.
 
 ## CI
 
