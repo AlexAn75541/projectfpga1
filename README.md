@@ -8,10 +8,10 @@
 ![Vivado](https://img.shields.io/badge/Vivado-2025.2-orange)
 ![Platform](https://img.shields.io/badge/OS-Windows%2011-0078D6)
 ![Python](https://img.shields.io/badge/Host-Python%203.14-3776AB)
-![Rust GUI](https://img.shields.io/badge/GUI-Rust%20eframe%20(No%20HTML)-DEA584)
+![Rust GUI](https://img.shields.io/badge/GUI-Slint%201.19%20Material%203-DEA584)
 ![Warm Latency](https://img.shields.io/badge/Host%20Latency-1.38%20s%20warm-2ea043)
 
-[Quick Start](#quick-start) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Vivado GUI](#vivado-gui-guide) · [Structure](#project-structure) · [Docs](#documentation)
+[Quick Start](#quick-start) · [Wiring](#wiring-summary) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Vivado GUI](#vivado-gui-guide) · [Structure](#project-structure) · [Docs](#documentation)
 
 </div>
 
@@ -26,7 +26,7 @@ VoiceBridge captures Vietnamese speech from an **INMP441 I²S microphone** on a 
 - **Hardware-first I²S pipeline** — Shared fractional 16 kHz I²S clocks, block-RAM FIFOs, CRC-16/CCITT-FALSE framed serial transport, and open-drain PCF8574 (`0x27`) LCD auto-paging.
 - **Push-to-Talk & Auto-VAD** — Hold `BTNC` (`SW0=0`) or speak hands-free (`SW0=1`) with 256-sample pre-roll, DC rejection, smoothed envelope detection, and 200 ms silence hangover.
 - **~1.38 s warm local host pipeline** — `whisper-v3-turbo-FLM` STT + `hy-mt3-flash-1.8b-FLM` VI→EN translation + persistent 16 kHz Windows SAPI worker (all pinned on NPU via Lemonade `max_models = -1`).
-- **Native Windows Rust GUI (`gui.cmd`)** — Pure `eframe`/`egui` (`glow`) desktop app with **zero HTML, browser, or WebView**, full Vietnamese Unicode rendering, and color-coded stage timings.
+- **Native Material 3 Rust GUI (`gui.cmd`)** — Lightweight **Slint 1.19 + Material Design 3** desktop app (Rust 2024, **zero HTML/WebView**, **0% idle CPU**, Dark/Light toggle, full Vietnamese Unicode rendering, color-coded stage timings).
 - **Opt-in Google Cloud** — Local inference is the default; Google Cloud (`--backend google`) never runs unless explicitly selected with a process-environment token.
 - **Interactive Vivado 2025.2 workflow** — Pre-routed `jc` and `legacy-ja` projects with positive timing slack and zero bitgen DRC errors.
 
@@ -124,7 +124,8 @@ In Vivado GUI click **File → Project → Open** and pick the `.xpr` matching y
 
 ## Wiring Summary
 
-Full visual **2×6 Pmod diagrams** and safety checks live in **[docs/WIRING_GUIDE.md](docs/WIRING_GUIDE.md)**.
+> **New to breadboards or struggling to plug everything into the Basys 3?**
+> Start with the step-by-step **[Component & Wiring Guide](docs/WIRING_GUIDE.md)** — it includes a **physical Basys 3 board orientation map**, **common-ground breadboard walkthrough**, **color-coded pin-by-pin instructions**, a **30-second pre-power smoke-prevention audit**, visual **2×6 Pmod diagrams**, and a **wiring troubleshooting table** (e.g., `LD3` on, blank LCD contrast, silent speaker, crackle).
 
 | Peripheral | Pmod Header | Key Rule |
 |---|---|---|
@@ -150,8 +151,10 @@ project_voicebridge_1/
 │   ├── __main__.py  config.py  protocol.py  bridge.py
 │   ├── speech.py  dashboard.py  requirements.txt  .env.example
 │   └── tests/                # 23 unit tests
-├── gui/                      # Native Windows Rust GUI (eframe/egui, no HTML)
-│   ├── Cargo.toml  README.md
+├── gui/                      # Native Rust 2024 GUI (Slint 1.19 + Material 3, no HTML)
+│   ├── Cargo.toml  build.rs  README.md
+│   ├── ui/main.slint         # Material Design 3 declarative layout
+│   ├── material-1.1.0/       # Vendored MIT Slint Material 3 components
 │   └── src/                  # main.rs, cli.rs
 ├── scripts/                  # Vivado build/sim/JTAG automation scripts
 ├── docs/                     # Guides + simple per-file code reference

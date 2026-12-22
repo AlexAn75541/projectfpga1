@@ -1,26 +1,27 @@
-# VoiceBridge Native Rust GUI
+# VoiceBridge Native Rust GUI (Slint + Material Design 3)
 
-Pure native Windows desktop control panel built with **Rust + `eframe`/`egui` (`glow`)** — **zero HTML, zero browser, zero WebView**.
+Lightweight native Windows desktop control panel built with **Rust 2024 + Slint 1.19 + Material Design 3** — **zero HTML, zero browser, zero WebView, and 0% idle CPU** (event-driven updates via `slint::invoke_from_event_loop`).
 
-It spawns and manages the existing Python CLI (`server/__main__.py`) directly with JSON-line streaming (`--cli --watch-stdin`) and releases `COM5` cleanly on Stop or window close.
+It manages the Python host CLI (`server/__main__.py`) directly with JSON-line streaming (`--cli --watch-stdin`) and releases `COM5` cleanly on Stop or window close.
 
-## Features
+## Highlights
 
-- **No web stack:** renders directly via native OpenGL window (`eframe` + `glow`).
-- **Full CLI integration:** `Refresh Ports` (`--ports`), `Doctor` (`--doctor`), `Warmup Models` (`--warmup`), and `Start / Stop Session` (`--cli --watch-stdin`).
-- **Unicode Vietnamese support:** loads Windows `Segoe UI` (fallback `Arial`) so Vietnamese diacritics render cleanly.
-- **Live diagnostics:** transcript, English output, `capture_ms`, `stt_ms`, `translation_ms`, `tts_ms`, color-coded `pipeline_ms` (vs 3,000 ms target), `REC_END → PLAY_STARTED`, `REC_END → PLAY_END ACK`, parser discards, and in-memory turn history (nothing written to disk).
-- **Safe credential handling:** Google OAuth token is password-masked, kept in RAM only, and passed only when `google` backend is explicitly selected.
+- **Material Design 3 UI:** Vendored MIT-licensed `material-1.1.0/` components (`ElevatedCard`, `FilledCard`, `OutlinedCard`, `FilledButton`, `TonalButton`, `OutlineButton`, `SegmentedButton`, `DropDownMenu`, `TextField`, `Switch`, `LinearProgressIndicator`) with live **Dark / Light theme toggle**.
+- **Event-driven & lightweight:** Compiled with `opt-level = "s"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`, using `femtovg` + `software` fallback (no Chromium, no WebView2, no Skia).
+- **Safe Rust 2024:** Handwritten code enforces `deny(unsafe_code)`, strict Clippy lints (`all`, `pedantic`, `unwrap_used`, `expect_used`, `panic`), and typed enums (`Backend`, `TranslationMode`, `TtsEngine`).
+- **Full CLI integration:** **Ports** (`--ports`), **Doctor** (`--doctor`), **Warmup** (`--warmup`), and **Start / Stop Session** (`--cli --watch-stdin`).
+- **Privacy & security:** Google OAuth token is password-masked, held in RAM only, and stripped unless `Google` backend is explicitly selected. Turn history stays in memory only.
 
-## Build, test, and run (Windows)
+## Build, test, lint, and run (Windows)
 
 ```powershell
-# From the project root:
+# Run from Visual Studio Developer PowerShell (or after calling vcvars64.bat):
 cargo test --manifest-path gui\Cargo.toml
+cargo clippy --manifest-path gui\Cargo.toml --all-targets -- -D warnings
 cargo build --manifest-path gui\Cargo.toml --release
+
+# Launch the compiled binary:
 .\gui.cmd
 ```
-
-> **Note on MSVC linker:** If `scoop`'s `uutils` `link.exe` shadows Visual Studio's `link.exe` on `PATH`, run from a Visual Studio Developer PowerShell or set `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER` to your MSVC `Hostx64\x64\link.exe`.
 
 > Vivado synthesis, implementation, bitstream generation, and board programming are done interactively in **Vivado GUI** — see the [Vivado GUI Guide](../README.md#vivado-gui-guide).

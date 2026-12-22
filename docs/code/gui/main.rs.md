@@ -4,23 +4,15 @@
 
 ## Purpose
 
-Native Windows desktop control panel built with **Rust + `eframe`/`egui` (`glow`)** — zero HTML, zero browser, and zero WebView.
+Rust 2024 entry point connecting the Slint **Material Design 3** `MainWindow` ([main.slint.md](main.slint.md)) to the CLI process manager ([cli.rs.md](cli.rs.md)) with event-driven updates (0% idle CPU).
 
-## Key Components
+## Key Design Decisions
 
-| Item | Role |
-|---|---|
-| `VoiceBridgeApp` | Holds config, detected COM ports, active `LiveSession`, latest `StateSnapshot`, in-memory turn history (max 30), and CLI log buffer (max 300) |
-| `install_unicode_font()` | Loads `C:\Windows\Fonts\segoeui.ttf` (fallback `arial.ttf`) so Vietnamese diacritics render cleanly |
-| `TIMING_LABELS` | Maps `capture_ms`, `stt_ms`, `translation_ms`, `tts_ms`, `pipeline_ms`, `rec_end_to_play_started_ms`, `rec_end_to_play_end_ack_ms` |
-
-## UI Layout
-
-- **Top bar:** Connection/phase/turn badge, **Refresh Ports**, **Doctor**, **Warmup Models**, **Start / Stop Session**.
-- **Left sidebar:** Serial port dropdown, baud, backend (`local` / `mock` / `google`), translation mode, model IDs, TTS engine/voice, RAM-only password-masked Google fields when `google` is selected (locked while running).
-- **Center panel:** Error banner, large Vietnamese **Transcript** & English **Speech Output**, color-coded `pipeline_ms` timings grid (green ≤ 2.6 s, amber ≤ 3.0 s, red > 3.0 s), and in-memory turn history.
-- **Bottom panel:** Collapsible live CLI log console.
+- **Safety:** `#![deny(unsafe_code)]` at crate root; Slint's generated `include_modules!()` is isolated inside `#[allow(unsafe_code, ...)] mod ui` so 100% of handwritten code stays safe Rust.
+- **No panics in runtime code:** Zero `.unwrap()`, `.expect()`, or `panic!()` outside tests (enforced by Clippy lints in `gui/Cargo.toml`).
+- **Event-driven UI updates:** Background threads send `CliEvent` over `std::sync::mpsc` and wake the UI thread via `slint::invoke_from_event_loop` (no busy polling timers).
+- **Clean shutdown:** Stops any active `LiveSession` cleanly after `win.run()` returns so `COM5` is always released.
 
 ## Related
 
-- Backend bridge: [cli.rs.md](cli.rs.md) · Usage: [../../../gui/README.md](../../../gui/README.md).
+- UI definition: [main.slint.md](main.slint.md) · Subprocess layer: [cli.rs.md](cli.rs.md) · Usage: [../../../gui/README.md](../../../gui/README.md).

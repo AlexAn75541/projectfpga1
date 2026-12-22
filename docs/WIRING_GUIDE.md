@@ -1,9 +1,9 @@
 # VoiceBridge Round 1 — Component & Wiring Guide
 
-Visual pin-by-pin wiring guide for the **Digilent Basys 3** (`xc7a35tcpg236-1`), verified against [../fpga/basys3.xdc](../fpga/basys3.xdc) (`jc` default) and [../fpga/basys3_legacy_ja.xdc](../fpga/basys3_legacy_ja.xdc) (`legacy-ja` alternate).
+Step-by-step physical assembly and visual pin-by-pin wiring guide for the **Digilent Basys 3** (`xc7a35tcpg236-1`), verified against [../fpga/basys3.xdc](../fpga/basys3.xdc) (`jc` default) and [../fpga/basys3_legacy_ja.xdc](../fpga/basys3_legacy_ja.xdc) (`legacy-ja` alternate).
 
 > [!CAUTION]
-> **Voltage safety before powering on:**
+> **Always wire with power OFF and the Micro-USB unplugged.**
 > - **INMP441** and **LCD1602 I²C pull-ups** MUST run at **3.3 V** — never 5 V.
 > - **MAX98357A `VIN`** uses an **external 5 V supply**, sharing a **common GND** with the Basys 3. Never connect `JC6` (or `JA12`) 3.3 V to `VIN`, and do **not** wire `SD/EN` to the FPGA if your amp module pulls `SD/EN` up to 5 V.
 > - Match the programmed bitstream (`voicebridge-jc.bit` vs `voicebridge-legacy-ja.bit`) to the exact header where your MAX98357A is plugged in.
@@ -20,16 +20,117 @@ Visual pin-by-pin wiring guide for the **Digilent Basys 3** (`xc7a35tcpg236-1`),
 | **MAX98357A** I²S amplifier | 1 | **External 5 V** (3.3 V logic) | I²S (output, mono) | **Pmod JC** (`JC1–JC5`, default) or **JA7–JA11** (`legacy-ja`) | Drives the 8 Ω speaker |
 | **8 Ω speaker** | 1 | Driven by amp | Differential BTL (`+`/`-`) | **MAX98357A** speaker terminals | Plays English TTS audio |
 | **External 5 V power supply** | 1 | **5 V DC** | Power | Amp `VIN` + common `GND` (`JC5`/`JA11`) | Powers MAX98357A safely |
-| **Windows 11 host PC** | 1 | — | USB-UART 921600 8N1 | Basys 3 Micro-USB (`COM5`) | Local Lemonade/FLM STT + translation + SAPI TTS + dashboard |
+| **Windows 11 host PC** | 1 | — | USB-UART 921600 8N1 | Basys 3 Micro-USB (`COM5`) | Local Lemonade/FLM STT + translation + SAPI TTS |
 
 ---
 
-## 2. System & power wiring diagram
+## 2. Basys 3 physical board orientation map
+
+Hold the Basys 3 flat with the **Micro-USB port and power switch at the top**, switches along the bottom:
+
+```text
+   [POWER SW]   [MICRO-USB -> PC]
+  +----------------------------------------------------------+
+  | [JA]  <-- INMP441 Mic (top row)           [JB] <-- LCD   |
+  |           (legacy amp: bottom row)        (top row)      |
+  |                                                          |
+  |                    ( Artix-7 FPGA )                      |
+  |                        [BTNU] Reset                      |
+  |                        [BTNC] Push-to-Talk               |
+  |                                                          |
+  |  LD4 LD3 LD2 LD1 LD0                 [JC] <-- Amp*       |
+  |  [SW0] 0=PTT / 1=VAD                          (top row)  |
+  +----------------------------------------------------------+
+  * Default jc build uses Pmod JC (JC1–JC5).
+    Verified lab demo (legacy-ja) uses Pmod JA bottom row (JA7–JA11).
+```
+
+> **How to read any 2×6 Pmod socket:** Looking straight into the pins from the edge of the board:
+> - **Top row** (closest to board label): `1  2  3  4  GND(5)  3.3V(6)`
+> - **Bottom row**: `7  8  9  10  GND(11)  3.3V(12)`
+> - Check the tiny white silkscreen numbers next to `JA`, `JB`, `JC` before pushing in jumper wires.
+
+---
+
+## 3. Step-by-step physical assembly (for first-time builders)
+
+### Step 0 — Power off & recommended wire colors
+
+1. Unplug **Micro-USB** and turn **OFF** the external 5 V supply.
+2. If you have color-coded jumper wires, stick to this convention so mistakes stand out instantly:
+   - **Black** = `GND` (ground)
+   - **Red** = `3.3 V` logic/module power (from Basys 3 `JA6`/`JB6`)
+   - **Orange / Yellow** = `5 V` (external PSU **only** → MAX98357A `VIN`)
+   - **Any other colors** = signal wires (`SCK/BCLK`, `WS/LRC`, `SD/DIN`, `SCL/SDA`)
+
+### Step 1 — Build the Common Ground (`GND`) rail on your breadboard
+
+**Do this first.** If the Basys 3 and the external 5 V supply do not share the same ground, the speaker will be silent or crackle loudly.
+
+```text
+  Breadboard BLUE (–) GND rail:
+  ●──────●──────●──────●──────●──────●
+  │      │      │      │      │
+  │      │      │      │      └──► MAX98357A  GND pin
+  │      │      │      └─────────► External 5 V PSU  (–) / GND
+  │      │      └────────────────► Basys 3  JC5 (or JA11 in legacy-ja)
+  │      └───────────────────────► (optional spare GND)
+  └──────────────────────────────► (keep every GND tied here)
+```
+
+### Step 2 — Connect INMP441 Microphone (`Pmod JA`, top row — 6 wires, 3.3 V)
+
+1. `INMP441 VDD` → **Red** → **`JA6`** (`3.3 V`)
+2. `INMP441 GND` → **Black** → **`JA5`** (`GND`)
+3. `INMP441 SCK` → signal wire → **`JA1`** (`J1`)
+4. `INMP441 WS`  → signal wire → **`JA2`** (`L2`)
+5. `INMP441 SD`  → signal wire → **`JA3`** (`J2`)
+6. `INMP441 L/R` → signal wire → **`JA4`** (`G2`, driven LOW by FPGA; or tie `L/R` directly to `GND`)
+
+### Step 3 — Connect LCD1602 I²C Backpack (`Pmod JB`, top row — 4 wires, 3.3 V)
+
+1. `LCD VCC` → **Red** → **`JB6`** (`3.3 V`)
+2. `LCD GND` → **Black** → **`JB5`** (`GND`)
+3. `LCD SCL` → signal wire → **`JB1`** (`A14`, open-drain)
+4. `LCD SDA` → signal wire → **`JB2`** (`A16`, open-drain)
+
+> Confirm the backpack is **3.3 V** and its `SCL`/`SDA` pull-ups go to **3.3 V**, not 5 V. After powering on later, if the backlight glows but letters look invisible or like white blocks, gently turn the small **blue contrast screw** on the back of the I²C board with a screwdriver.
+
+### Step 4 — Connect MAX98357A Amplifier + 8 Ω Speaker + External 5 V PSU
+
+Pick the **one** header that matches the bitstream you plan to program:
+
+- **Option A — Default `jc` (`voicebridge-jc.bit`)** → Basys 3 **`Pmod JC` top row**:
+  1. `AMP BCLK` → **`JC1`** (`K17`)
+  2. `AMP LRC`  → **`JC2`** (`M18`)
+  3. `AMP DIN`  → **`JC3`** (`N17`)
+  4. `AMP SD/EN` → **`JC4`** (`P18`) *(skip this wire if your breakout pulls `SD/EN` up to 5 V!)*
+  5. `AMP GND`  → **Black** → **Breadboard common GND rail** (connected to **`JC5`** and PSU `−`)
+  6. `AMP VIN`  → **Orange** → **External 5 V PSU `(+)`** *(leave `JC6` 3.3 V **empty**!)*
+  7. `AMP GAIN` → leave **unconnected** (default 9 dB gain)
+  8. `Speaker + / −` → **8 Ω speaker terminals** (one wire to `+`, one wire to `−`; **never** connect either wire to `GND`)
+
+- **Option B — Alternate `legacy-ja` (`voicebridge-legacy-ja.bit`, matches [verified lab demo](../reference/demo_vivado/README.md))** → Basys 3 **`Pmod JA` bottom row**:
+  - Same 8 steps above, using **`JA7` (`BCLK`), `JA8` (`LRC`), `JA9` (`DIN`), `JA10` (`SD/EN`), `JA11` (`GND`)**, leaving **`JA12` (3.3 V) empty**.
+
+### Step 5 — 30-second pre-power smoke-prevention audit
+
+Before turning anything on, trace each item with your finger:
+
+- [ ] **No 5 V on Pmod pins:** External `5 V (+)` touches **only** `MAX98357A VIN`. `JC6` (and `JA12`) have **no wire**.
+- [ ] **Common ground:** `Basys 3 GND (JC5/JA11)` ↔ `External 5 V PSU (−)` ↔ `MAX98357A GND` all meet on the same breadboard rail.
+- [ ] **3.3 V peripherals:** `INMP441 VDD` is on `JA6` (`3.3 V`), `LCD VCC` is on `JB6` (`3.3 V`), and LCD pull-ups are **3.3 V**.
+- [ ] **Speaker isolated:** Both 8 Ω speaker wires go strictly to `MAX98357A` `+` and `−` (not `GND`).
+- [ ] **Matching bitstream:** Remember whether you used **`JC`** (`voicebridge-jc.bit`) or **lower `JA`** (`voicebridge-legacy-ja.bit`).
+
+---
+
+## 4. System & power wiring diagram
 
 ```mermaid
 flowchart LR
   subgraph PC["Windows 11 Host (no PC mic/speaker)"]
-    HOST["program.cmd --start\n921600 8N1 · COM5\nLemonade FLM + SAPI"]
+    HOST["gui.cmd / program.cmd --cli\n921600 8N1 · COM5\nLemonade FLM + SAPI"]
   end
 
   subgraph FPGA["Digilent Basys 3 (3.3 V I/O, 100 MHz)"]
@@ -37,7 +138,6 @@ flowchart LR
     JA["Pmod JA (top)\nJA1–JA6"]
     JB["Pmod JB (top)\nJB1–JB2, JB5–JB6"]
     JC["Pmod JC (top)\nJC1–JC5\n(or Legacy JA7–JA11)"]
-    CTRL["On-board\nBTNU / BTNC / SW0\nLD0–LD4"]
   end
 
   subgraph MIC["INMP441 Mic (3.3 V)"]
@@ -66,9 +166,7 @@ flowchart LR
 
 ---
 
-## 3. Visual Pmod header pin maps (front view, 2×6)
-
-On the Basys 3, each Pmod header has **two rows of 6 pins** (top row = pins **1–6**, bottom row = pins **7–12**). Pins **5 & 11** are **GND**; pins **6 & 12** are **3.3 V**.
+## 5. Visual Pmod header pin maps (front view, 2×6)
 
 ### Pmod JA — Microphone (top row) & optional legacy amp (bottom row)
 
@@ -101,8 +199,6 @@ On the Basys 3, each Pmod header has **two rows of 6 pins** (top row = pins **1�
           Pin 7        Pin 8        Pin 9        Pin 10       Pin 11       Pin 12
 ```
 
-- `JB1` and `JB2` are **open-drain**. External pull-up resistors (e.g., 4.7 kΩ) on `SCL`/`SDA` must connect to **3.3 V**, not 5 V.
-
 ### Pmod JC — MAX98357A amplifier (default `jc` profile)
 
 ```text
@@ -121,13 +217,13 @@ On the Basys 3, each Pmod header has **two rows of 6 pins** (top row = pins **1�
 
 ---
 
-## 4. Detailed pin-to-pin wiring tables
+## 6. Detailed pin-to-pin wiring tables
 
 ### A. INMP441 microphone → Pmod JA (top row)
 
 | INMP441 pin | Basys 3 header | FPGA pin | Direction (FPGA) | I/O note |
 |---|---|---|---|---|
-| `SCK` | **JA1** | `J1` | Output | Shared I²S bit clock (2.048 MHz) |
+| `SCK` | **JA1** | `J1` | Output | Shared I²S bit clock (1.024 MHz = 64 × 16 kHz) |
 | `WS` | **JA2** | `L2` | Output | Shared I²S word select (16 kHz) |
 | `SD` | **JA3** | `J2` | Input | Internal `PULLDOWN` enabled in XDC |
 | `L/R` | **JA4** | `G2` | Output | Driven LOW (`0`) = left channel (or tie `L/R` to GND) |
@@ -149,7 +245,7 @@ On the Basys 3, each Pmod header has **two rows of 6 pins** (top row = pins **1�
 
 | MAX98357A / speaker pin | Default `jc` header | `jc` FPGA pin | Legacy `legacy-ja` header | `legacy-ja` FPGA pin | I/O note |
 |---|---|---|---|---|---|
-| `BCLK` | **JC1** | `K17` | **JA7** | `H1` | Output (shared 2.048 MHz bit clock) |
+| `BCLK` | **JC1** | `K17` | **JA7** | `H1` | Output (shared 1.024 MHz bit clock) |
 | `LRC` | **JC2** | `M18` | **JA8** | `K2` | Output (shared 16 kHz word select) |
 | `DIN` | **JC3** | `N17` | **JA9** | `H2` | Output (mono audio duplicated L+R) |
 | `SD` / `EN` | **JC4** | `P18` | **JA10** | `G3` | Output (`!rst`). **Do not connect** if pulled to 5 V! |
@@ -175,10 +271,14 @@ On the Basys 3, each Pmod header has **two rows of 6 pins** (top row = pins **1�
 
 ---
 
-## 5. Quick pre-power checklist
+## 7. Quick wiring troubleshooting
 
-1. **Header check:** Verify whether MAX98357A is on **JC1–JC4** (`jc`) or **JA7–JA10** (`legacy-ja`).
-2. **No 5 V on FPGA pins:** Confirm `VIN` goes to external 5 V only, `JC6`/`JA12` are empty, `SD/EN` is not pulled to 5 V, and LCD I²C pull-ups are **3.3 V**.
-3. **Common ground:** Verify continuity between Basys 3 GND (`JA5`/`JB5`/`JC5`), INMP441 GND, LCD GND, MAX98357A GND, and external 5 V supply GND.
-4. **Speaker wiring:** Verify the 8 Ω speaker connects across MAX98357A `+` and `-` (neither terminal grounded).
-5. **USB & bitstream match:** Connect Basys 3 Micro-USB to Windows (`COM5`), then program the matching image (`voicebridge-jc.bit` or `voicebridge-legacy-ja.bit`). Proceed to [EXPECTED_BEHAVIOR.md](EXPECTED_BEHAVIOR.md) Stage B → F.
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| **`LD3` stays ON after power-up** | LCD unplugged, `JB1`/`JB2` swapped, wrong I²C address (not `0x27`), or missing 3.3 V pull-ups | Check `SCL→JB1`, `SDA→JB2`, `VCC→JB6`, `GND→JB5`. *(Audio & UART still work while `LD3` is lit for LCD error.)* |
+| **LCD backlight ON, blank or solid white blocks** | Contrast pot turned too far | Gently rotate the small blue potentiometer screw on the back of the I²C backpack until text sharpens |
+| **Mic records silence / garbage** | Loose `JA3` (`SD`), missing `JA5`/`JA6` power, or swapped `JA1`/`JA2` | Re-seat INMP441 wires; verify `JA6` = 3.3 V and `L/R` is on `JA4` (or GND). Wait ~85 ms after reset for mic settle |
+| **`LD2` blinks during playback, speaker silent** | Missing 5 V on `VIN`, no common GND, `SD/EN` held low, or wrong bitstream (`jc` vs `legacy-ja`) | Measure 5 V across `AMP VIN` and `AMP GND`; confirm bitstream matches physical header (`JC` vs lower `JA`) |
+| **Loud crackle or distorted audio** | Missing common GND, loose jumper, or amp powered from 3.3 V | Bond Basys 3 GND, PSU `−`, and `AMP GND` on the same breadboard rail; confirm 5 V on `VIN` |
+
+When everything checks out, proceed to **[EXPECTED_BEHAVIOR.md](EXPECTED_BEHAVIOR.md)** Stages B → F.

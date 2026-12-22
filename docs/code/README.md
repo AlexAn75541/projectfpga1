@@ -33,8 +33,9 @@ Simple, one-file-per-module documentation for the entire **VoiceBridge Round 1**
 
 | Doc | Source File | Summary |
 |---|---|---|
-| [gui/main.rs.md](gui/main.rs.md) | `gui/src/main.rs` | `eframe`/`egui` (`glow`) desktop UI, Vietnamese font, timings |
-| [gui/cli.rs.md](gui/cli.rs.md) | `gui/src/cli.rs` | Process manager for `--ports`/`--doctor`/`--warmup`/`--cli` |
+| [gui/main.slint.md](gui/main.slint.md) | `gui/ui/main.slint` | Material Design 3 declarative UI layout (`material-1.1.0/`) |
+| [gui/main.rs.md](gui/main.rs.md) | `gui/src/main.rs` | Rust 2024 Slint controller, event-driven updates (0% idle CPU) |
+| [gui/cli.rs.md](gui/cli.rs.md) | `gui/src/cli.rs` | Typed enums, error handling & `--cli --watch-stdin` process bridge |
 
 ## Build & Tooling (`scripts/` + launchers)
 

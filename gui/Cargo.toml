@@ -1,10 +1,39 @@
 [package]
 name = "voicebridge-gui"
-version = "0.1.0"
-edition = "2021"
-description = "Native Windows desktop GUI for managing the VoiceBridge Round 1 CLI host (no HTML/WebView)."
+version = "0.2.0"
+edition = "2024"
+description = "Lightweight native Windows Material 3 desktop GUI (Slint) for the VoiceBridge Round 1 CLI host."
 
 [dependencies]
-eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+slint = { version = "1.19", default-features = false, features = [
+    "compat-1-2",
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

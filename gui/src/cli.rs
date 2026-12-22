@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
+use std::fmt;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,129 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug)]
+pub enum CliError {
+    MissingProjectRoot,
+    Spawn(io::Error),
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingProjectRoot => {
+                f.write_str("Could not locate server/__main__.py from working directory or executable path")
+            }
+            Self::Spawn(err) => write!(f, "Failed to launch VoiceBridge CLI: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for CliError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Spawn(err) => Some(err),
+            Self::MissingProjectRoot => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backend {
+    #[default]
+    Local,
+    Mock,
+    Google,
+}
+
+impl Backend {
+    pub const fn as_cli_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Mock => "mock",
+            Self::Google => "google",
+        }
+    }
+
+    pub const fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::Mock,
+            2 => Self::Google,
+            _ => Self::Local,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TranslationMode {
+    #[default]
+    Lemonade,
+    Placeholder,
+    Off,
+}
+
+impl TranslationMode {
+    pub const fn as_cli_str(self) -> &'static str {
+        match self {
+            Self::Lemonade => "lemonade",
+            Self::Placeholder => "placeholder",
+            Self::Off => "off",
+        }
+    }
+
+    pub const fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::Placeholder,
+            2 => Self::Off,
+            _ => Self::Lemonade,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TtsEngine {
+    #[default]
+    Sapi,
+    Kokoro,
+}
+
+impl TtsEngine {
+    pub const fn as_cli_str(self) -> &'static str {
+        match self {
+            Self::Sapi => "sapi",
+            Self::Kokoro => "kokoro",
+        }
+    }
+
+    pub const fn from_index(index: i32) -> Self {
+        if index == 1 { Self::Kokoro } else { Self::Sapi }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneShotKind {
+    Ports,
+    Doctor,
+    Warmup,
+}
+
+impl OneShotKind {
+    pub const fn as_flag(self) -> &'static str {
+        match self {
+            Self::Ports => "--ports",
+            Self::Doctor => "--doctor",
+            Self::Warmup => "--warmup",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ports => "Ports",
+            Self::Doctor => "Doctor",
+            Self::Warmup => "Warmup",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortEntry {
@@ -53,13 +176,12 @@ pub struct StateSnapshot {
 pub struct SessionConfig {
     pub port: String,
     pub baud: String,
-    pub backend: String,
-    pub translation: String,
+    pub backend: Backend,
+    pub translation: TranslationMode,
     pub stt_model: String,
     pub translation_model: String,
-    pub tts: String,
-    pub sapi_voice: String,
-    pub kokoro_voice: String,
+    pub tts: TtsEngine,
+    pub voice: String,
     pub google_token: String,
     pub google_quota_project: String,
 }
@@ -69,32 +191,14 @@ impl Default for SessionConfig {
         Self {
             port: "COM5".to_string(),
             baud: "921600".to_string(),
-            backend: "local".to_string(),
-            translation: "lemonade".to_string(),
+            backend: Backend::Local,
+            translation: TranslationMode::Lemonade,
             stt_model: "whisper-v3-turbo-FLM".to_string(),
             translation_model: "hy-mt3-flash-1.8b-FLM".to_string(),
-            tts: "sapi".to_string(),
-            sapi_voice: "Microsoft Zira Desktop".to_string(),
-            kokoro_voice: String::new(),
+            tts: TtsEngine::Sapi,
+            voice: "Microsoft Zira Desktop".to_string(),
             google_token: String::new(),
             google_quota_project: String::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OneShotKind {
-    Ports,
-    Doctor,
-    Warmup,
-}
-
-impl OneShotKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Ports => "Ports",
-            Self::Doctor => "Doctor",
-            Self::Warmup => "Warmup",
         }
     }
 }
@@ -107,22 +211,23 @@ pub enum CliEvent {
         success: bool,
         output: String,
     },
-    Snapshot(StateSnapshot),
+    Snapshot(Box<StateSnapshot>),
     Log(String),
     SessionExited(Option<i32>),
 }
 
+#[must_use]
 pub fn find_project_root() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
+    let mut starts = Vec::with_capacity(2);
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd);
+        starts.push(cwd);
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            candidates.push(parent.to_path_buf());
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        starts.push(parent.to_path_buf());
     }
-    for start in candidates {
+    for start in starts {
         for ancestor in start.ancestors() {
             if ancestor.join("server").join("__main__.py").is_file() {
                 return Some(ancestor.to_path_buf());
@@ -132,49 +237,69 @@ pub fn find_project_root() -> Option<PathBuf> {
     None
 }
 
-pub fn resolve_python(root: &Path) -> (PathBuf, Vec<String>) {
-    let venv_py = root.join("server").join(".venv").join("Scripts").join("python.exe");
+fn resolve_python(root: &Path) -> (PathBuf, &'static [&'static str]) {
+    let venv_py = root
+        .join("server")
+        .join(".venv")
+        .join("Scripts")
+        .join("python.exe");
     if venv_py.is_file() {
-        return (venv_py, Vec::new());
+        (venv_py, &[])
+    } else {
+        (PathBuf::from("py"), &["-3.14"])
     }
-    (PathBuf::from("py"), vec!["-3.14".to_string()])
 }
 
 pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> Command {
     let (program, prefix) = resolve_python(root);
     let mut cmd = Command::new(program);
-    cmd.current_dir(root);
-    for arg in prefix {
-        cmd.arg(arg);
-    }
-    cmd.args(["-X", "utf8", "-B", "-m", "server"]);
-    cmd.args(extra_args);
-    if !cfg.port.trim().is_empty() {
-        cmd.args(["--port", cfg.port.trim()]);
-    }
-    if !cfg.baud.trim().is_empty() {
-        cmd.args(["--baud", cfg.baud.trim()]);
-    }
-    cmd.args(["--backend", cfg.backend.as_str()]);
+    cmd.current_dir(root)
+        .args(prefix)
+        .args(["-X", "utf8", "-B", "-m", "server"])
+        .args(extra_args);
 
-    cmd.env("VOICEBRIDGE_PORT", cfg.port.trim());
-    cmd.env("VOICEBRIDGE_BAUD", cfg.baud.trim());
-    cmd.env("VOICEBRIDGE_TRANSLATION", cfg.translation.as_str());
-    cmd.env("VOICEBRIDGE_STT_MODEL", cfg.stt_model.trim());
-    cmd.env("VOICEBRIDGE_TRANSLATION_MODEL", cfg.translation_model.trim());
-    cmd.env("VOICEBRIDGE_TTS", cfg.tts.as_str());
-    cmd.env("VOICEBRIDGE_SAPI_VOICE", cfg.sapi_voice.trim());
-    cmd.env("VOICEBRIDGE_KOKORO_VOICE", cfg.kokoro_voice.trim());
+    let port = cfg.port.trim();
+    if !port.is_empty() {
+        cmd.args(["--port", port]);
+    }
+    let baud = cfg.baud.trim();
+    if !baud.is_empty() {
+        cmd.args(["--baud", baud]);
+    }
+    cmd.args(["--backend", cfg.backend.as_cli_str()]);
 
-    // Pass Google credentials only when explicitly running google backend.
-    cmd.env_remove("GOOGLE_CLOUD_ACCESS_TOKEN");
-    cmd.env_remove("GOOGLE_CLOUD_QUOTA_PROJECT");
-    if cfg.backend == "google" {
-        if !cfg.google_token.trim().is_empty() {
-            cmd.env("GOOGLE_CLOUD_ACCESS_TOKEN", cfg.google_token.trim());
+    cmd.env("VOICEBRIDGE_PORT", port)
+        .env("VOICEBRIDGE_BAUD", baud)
+        .env("VOICEBRIDGE_TRANSLATION", cfg.translation.as_cli_str())
+        .env("VOICEBRIDGE_STT_MODEL", cfg.stt_model.trim())
+        .env(
+            "VOICEBRIDGE_TRANSLATION_MODEL",
+            cfg.translation_model.trim(),
+        )
+        .env("VOICEBRIDGE_TTS", cfg.tts.as_cli_str());
+
+    match cfg.tts {
+        TtsEngine::Sapi => {
+            cmd.env("VOICEBRIDGE_SAPI_VOICE", cfg.voice.trim())
+                .env("VOICEBRIDGE_KOKORO_VOICE", "");
         }
-        if !cfg.google_quota_project.trim().is_empty() {
-            cmd.env("GOOGLE_CLOUD_QUOTA_PROJECT", cfg.google_quota_project.trim());
+        TtsEngine::Kokoro => {
+            cmd.env("VOICEBRIDGE_KOKORO_VOICE", cfg.voice.trim())
+                .env("VOICEBRIDGE_SAPI_VOICE", "");
+        }
+    }
+
+    // Explicitly strip Google credentials unless backend == Google.
+    cmd.env_remove("GOOGLE_CLOUD_ACCESS_TOKEN")
+        .env_remove("GOOGLE_CLOUD_QUOTA_PROJECT");
+    if cfg.backend == Backend::Google {
+        let token = cfg.google_token.trim();
+        if !token.is_empty() {
+            cmd.env("GOOGLE_CLOUD_ACCESS_TOKEN", token);
+        }
+        let quota = cfg.google_quota_project.trim();
+        if !quota.is_empty() {
+            cmd.env("GOOGLE_CLOUD_QUOTA_PROJECT", quota);
         }
     }
 
@@ -184,6 +309,7 @@ pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> C
     cmd
 }
 
+#[must_use]
 pub fn parse_ports(output: &str) -> Vec<PortEntry> {
     let mut entries = Vec::new();
     for line in output.lines() {
@@ -196,7 +322,10 @@ pub fn parse_ports(output: &str) -> Vec<PortEntry> {
                 device: dev.trim().to_string(),
                 description: desc.trim().to_string(),
             });
-        } else if trimmed.to_ascii_uppercase().starts_with("COM") {
+        } else if trimmed
+            .get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("COM"))
+        {
             entries.push(PortEntry {
                 device: trimmed.to_string(),
                 description: String::new(),
@@ -206,32 +335,22 @@ pub fn parse_ports(output: &str) -> Vec<PortEntry> {
     entries
 }
 
-pub fn run_one_shot(
-    root: PathBuf,
-    cfg: SessionConfig,
-    kind: OneShotKind,
-    tx: Sender<CliEvent>,
-    ctx: eframe::egui::Context,
-) {
+pub fn run_one_shot<F>(root: PathBuf, cfg: SessionConfig, kind: OneShotKind, emit: F)
+where
+    F: Fn(CliEvent) + Send + Sync + 'static,
+{
     thread::spawn(move || {
-        let flag = match kind {
-            OneShotKind::Ports => "--ports",
-            OneShotKind::Doctor => "--doctor",
-            OneShotKind::Warmup => "--warmup",
-        };
         let mut cmd = if kind == OneShotKind::Ports {
             let (program, prefix) = resolve_python(&root);
             let mut c = Command::new(program);
-            c.current_dir(&root);
-            for arg in prefix {
-                c.arg(arg);
-            }
-            c.args(["-X", "utf8", "-B", "-m", "server", "--ports"]);
+            c.current_dir(&root)
+                .args(prefix)
+                .args(["-X", "utf8", "-B", "-m", "server", "--ports"]);
             #[cfg(windows)]
             c.creation_flags(CREATE_NO_WINDOW);
             c
         } else {
-            build_command(&root, &cfg, &[flag])
+            build_command(&root, &cfg, &[kind.as_flag()])
         };
 
         match cmd.output() {
@@ -244,24 +363,24 @@ pub fn run_one_shot(
                     }
                     text.push_str(stderr.trim_end());
                 }
-                if kind == OneShotKind::Ports && out.status.success() {
-                    let _ = tx.send(CliEvent::Ports(parse_ports(&text)));
+                let success = out.status.success();
+                if kind == OneShotKind::Ports && success {
+                    emit(CliEvent::Ports(parse_ports(&text)));
                 }
-                let _ = tx.send(CliEvent::OneShotDone {
+                emit(CliEvent::OneShotDone {
                     kind,
-                    success: out.status.success(),
+                    success,
                     output: text.trim_end().to_string(),
                 });
             }
             Err(err) => {
-                let _ = tx.send(CliEvent::OneShotDone {
+                emit(CliEvent::OneShotDone {
                     kind,
                     success: false,
                     output: format!("Failed to start {} command: {err}", kind.label()),
                 });
             }
         }
-        ctx.request_repaint();
     });
 }
 
@@ -271,64 +390,46 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
-    pub fn start(
-        root: &Path,
-        cfg: &SessionConfig,
-        tx: Sender<CliEvent>,
-        ctx: eframe::egui::Context,
-    ) -> Result<Self, String> {
+    pub fn start<F>(root: &Path, cfg: &SessionConfig, emit: F) -> Result<Self, CliError>
+    where
+        F: Fn(CliEvent) + Send + Sync + 'static,
+    {
+        let emit = std::sync::Arc::new(emit);
         let mut cmd = build_command(root, cfg, &["--cli", "--watch-stdin"]);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to launch VoiceBridge CLI: {e}"))?;
+        let mut child = cmd.spawn().map_err(CliError::Spawn)?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
         if let Some(out) = stdout {
-            let tx_out = tx.clone();
-            let ctx_out = ctx.clone();
+            let emit_out = std::sync::Arc::clone(&emit);
             thread::spawn(move || {
-                let reader = BufReader::new(out);
-                for line in reader.lines() {
-                    match line {
-                        Ok(l) => {
-                            let trimmed = l.trim();
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-                            if let Ok(snap) = serde_json::from_str::<StateSnapshot>(trimmed) {
-                                let _ = tx_out.send(CliEvent::Snapshot(snap));
-                            } else {
-                                let _ = tx_out.send(CliEvent::Log(trimmed.to_string()));
-                            }
-                            ctx_out.request_repaint();
-                        }
-                        Err(_) => break,
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(snap) = serde_json::from_str::<StateSnapshot>(trimmed) {
+                        emit_out(CliEvent::Snapshot(Box::new(snap)));
+                    } else {
+                        emit_out(CliEvent::Log(trimmed.to_string()));
                     }
                 }
+                emit_out(CliEvent::SessionExited(None));
             });
         }
 
         if let Some(err) = stderr {
-            let tx_err = tx.clone();
-            let ctx_err = ctx.clone();
+            let emit_err = std::sync::Arc::clone(&emit);
             thread::spawn(move || {
-                let reader = BufReader::new(err);
-                for line in reader.lines() {
-                    match line {
-                        Ok(l) => {
-                            let trimmed = l.trim();
-                            if !trimmed.is_empty() {
-                                let _ = tx_err.send(CliEvent::Log(trimmed.to_string()));
-                                ctx_err.request_repaint();
-                            }
-                        }
-                        Err(_) => break,
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        emit_err(CliEvent::Log(trimmed.to_string()));
                     }
                 }
             });
@@ -337,17 +438,13 @@ impl LiveSession {
         Ok(Self { child, stdin })
     }
 
-    pub fn poll_exit(&mut self) -> Option<Option<i32>> {
-        match self.child.try_wait() {
-            Ok(Some(status)) => Some(status.code()),
-            Ok(None) => None,
-            Err(_) => Some(None),
-        }
+    pub fn is_running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
     }
 
     pub fn stop(&mut self) -> Option<i32> {
-        // Closing stdin signals --watch-stdin for graceful serial abort & SAPI cleanup.
-        self.stdin.take();
+        // Closing stdin triggers --watch-stdin for clean serial abort & SAPI shutdown.
+        drop(self.stdin.take());
         let deadline = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < deadline {
             if let Ok(Some(status)) = self.child.try_wait() {
@@ -362,13 +459,14 @@ impl LiveSession {
 
 impl Drop for LiveSession {
     fn drop(&mut self) {
-        if self.poll_exit().is_none() {
+        if self.is_running() {
             let _ = self.stop();
         }
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::panic)]
 mod tests {
     use super::*;
 
@@ -380,7 +478,7 @@ mod tests {
         assert_eq!(ports[0].device, "COM5");
         assert_eq!(ports[0].description, "USB Serial Port (COM5)");
         assert_eq!(ports[1].device, "COM4");
-        assert!(parse_ports("No serial ports found.\n").is_empty());
+        assert_eq!(parse_ports("No serial ports found.\n"), &[]);
     }
 
     #[test]
@@ -389,25 +487,27 @@ mod tests {
             "port":"COM5","baud":921600,"backend":"Local · FLM translation",
             "connected":true,"phase":"idle","turn":3,
             "transcript":"Xin chào, bạn khỏe không?","output":"Hello, how are you?",
-            "stage":"","timings_ms":{"stt_ms":1320,"translation_ms":950,"tts_ms":25,"pipeline_ms":2295},
+            "stage":"","timings_ms":{"stt_ms":1040,"translation_ms":302,"tts_ms":12,"pipeline_ms":1358},
             "error":"","frames_discarded":0,"updated_at":"2026-12-22T12:00:00.000+00:00"
         }"#;
-        let snap: StateSnapshot = serde_json::from_str(json).expect("valid snapshot");
+        let Ok(snap) = serde_json::from_str::<StateSnapshot>(json) else {
+            panic!("expected valid StateSnapshot JSON");
+        };
         assert!(snap.connected);
         assert_eq!(snap.turn, Some(3));
         assert_eq!(snap.transcript, "Xin chào, bạn khỏe không?");
         assert_eq!(snap.output, "Hello, how are you?");
-        assert_eq!(snap.timings_ms.get("pipeline_ms"), Some(&2295));
+        assert_eq!(snap.timings_ms.get("pipeline_ms"), Some(&1358));
     }
 
     #[test]
-    fn builds_command_with_expected_args_and_env() {
+    fn builds_command_with_typed_enums_and_no_token_leak() {
         let cfg = SessionConfig {
             port: "COM7".to_string(),
             baud: "921600".to_string(),
-            backend: "local".to_string(),
-            translation: "lemonade".to_string(),
-            google_token: "should-not-leak".to_string(),
+            backend: Backend::Local,
+            translation: TranslationMode::Lemonade,
+            google_token: "must-not-leak".to_string(),
             ..SessionConfig::default()
         };
         let cmd = build_command(Path::new("."), &cfg, &["--cli", "--watch-stdin"]);
@@ -418,6 +518,7 @@ mod tests {
         assert!(args.contains(&"--cli".to_string()));
         assert!(args.contains(&"--watch-stdin".to_string()));
         assert!(args.contains(&"COM7".to_string()));
+
         let envs: BTreeMap<String, Option<String>> = cmd
             .get_envs()
             .map(|(k, v)| {
@@ -428,8 +529,10 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            envs.get("VOICEBRIDGE_TRANSLATION").cloned().flatten(),
-            Some("lemonade".to_string())
+            envs.get("VOICEBRIDGE_TRANSLATION_MODEL")
+                .cloned()
+                .flatten(),
+            Some("hy-mt3-flash-1.8b-FLM".to_string())
         );
         assert_eq!(
             envs.get("GOOGLE_CLOUD_ACCESS_TOKEN").cloned().flatten(),
@@ -439,7 +542,9 @@ mod tests {
 
     #[test]
     fn finds_project_root_from_gui_crate() {
-        let root = find_project_root().expect("should locate server/__main__.py");
+        let Some(root) = find_project_root() else {
+            panic!("expected to locate server/__main__.py");
+        };
         assert!(root.join("server").join("__main__.py").is_file());
     }
 }
