@@ -1,5 +1,7 @@
 # VoiceBridge Round 1 — agent handoff
 
+For the native Windows Antigravity handoff, start with [HANDOFF.md](HANDOFF.md).
+
 Update **Current state** and **Next steps** before ending every work turn, even if interrupted or blocked. Record what changed, exact checks run and results, what is still unverified, and the next action. Replace stale entries; do not log credentials, transcripts, or recorded audio.
 
 ## Project rules
@@ -17,10 +19,9 @@ Update **Current state** and **Next steps** before ending every work turn, even 
 - Vivado 2025.2 at `C:\AMDDesignTools\2025.2\Vivado\bin\vivado.bat`: `scripts/sim.ps1` and `bash scripts/sim.sh` (Icarus) each passed all four benches after pipelining the VAD. JC: `build/vivado-jc/voicebridge-jc.bit`, worst setup/hold +0.613/+0.044 ns, 1165 LUTs. Legacy-JA: `build/vivado-legacy-ja/voicebridge-legacy-ja.bit`, +1.112/+0.046 ns, 1169 LUTs. Both: 907 registers, 1 BRAM tile, zero bitgen DRC errors. These are internal timing checks, not a measurement at the wired peripherals.
 - Native Windows Python `-X utf8 -B -m unittest discover -s server/tests -q`: 21 tests passed; `pip check` clean. Windows `.\program --ports` sees COM5, and `--doctor` passes with local FLM translation enabled. The loopback dashboard was checked in Edge with mock data. Read-only JTAG enumeration found `xc7a35t`; no programming, live capture, or speaker playback yet.
 - Lemonade 2026.51.5 with FLM NPU 1.0.15: Whisper and Nemotron downloaded. Local synthetic WAV → FLM STT → FLM translation → Windows SAPI produced 95,330 PCM bytes. Warm stage timings were 1.76 s STT, 1.44 s translation, 1.07 s TTS (4.32 s host pipeline, versus 54.81 s on the earlier cold/unoptimized run). The recognizer misheard the test's second clause. These are not acoustic measurements; the ≤3 s target and live accuracy remain open. Reusing the default CA trust store removed about 1.5 s startup cost per HTTP request without disabling verification.
-- Reviewed source pushed to `AlexAn75541/voicebridge-round-1` after confirming `PRIVATE` visibility. `git diff --cached --check`, staged filename checks, and a credential-pattern scan passed; no generated/legacy files, audio, credentials or bitstreams were pushed. Hosted CI runs Windows host tests and Ubuntu Icarus. Native Vivado builds are complete; the optional self-hosted Vivado workflow is not configured on a runner.
+- Reviewed source pushed to `AlexAn75541/voicebridge-round-1` after confirming `PRIVATE` visibility. `git diff --cached --check`, staged filename checks, and a credential-pattern scan passed; no generated/legacy files, audio, credentials or bitstreams were pushed. Both hosted jobs (Windows host tests and Ubuntu Icarus) passed at `419e666` in run `51028450259`. Native Vivado builds are complete; the optional self-hosted Vivado workflow has no registered runner.
 
 ## Next steps
 
-1. Record latest hosted CI results. Keep generated reports and bitstreams ignored.
-2. The user confirmed the board is connected, not which amp header is physically used. Windows confirms JTAG/COM5 but cannot identify the Pmod wiring or voltages. Verify the physical header, LCD pull-up voltage, and amp SD/EN voltage before programming the correct image.
-3. Check capture, playback, LCD, both talk modes and fault recovery on the board. Measure five fresh acoustic turns; if still slow, compare prewarmed TTS or resident local TTS and explore overlapping STT with recording before changing the UART/FPGA protocol.
+1. The user confirmed the board is connected, not which amp header is physically used. Windows confirms JTAG/COM5 but cannot identify the Pmod wiring or voltages. Verify the physical header, LCD pull-up voltage, and amp SD/EN voltage before programming the correct image.
+2. Check capture, playback, LCD, both talk modes and fault recovery on the board. Measure five fresh acoustic turns; if still slow, compare prewarmed TTS or resident local TTS and explore overlapping STT with recording before changing the UART/FPGA protocol.

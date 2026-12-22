@@ -21,4 +21,5 @@ Use [AGENTS.md](AGENTS.md) for the current handoff. Check an item only after its
 - [ ] Verify live Vietnamese recognition and English output, and record five end-of-speech to audible-onset measurements. Average target: ≤3 s.
 - [x] Check staged files for credential patterns, recordings, and generated/legacy artifacts.
 - [x] Publish reviewed sources to private `AlexAn75541/voicebridge-round-1`.
-- [ ] Verify both hosted jobs on the current workflow revision. The manual Vivado workflow needs a trusted dedicated runner; both profiles passed native Windows Vivado locally.
+- [x] Verify both hosted jobs on the current workflow revision: [run 51028450259](https://github.com/AlexAn75541/voicebridge-round-1/actions/runs/51028450259).
+- [x] Write the native Windows [Antigravity handoff](HANDOFF.md). The separate manual Vivado workflow needs a trusted dedicated runner; both profiles passed native Windows Vivado locally.
