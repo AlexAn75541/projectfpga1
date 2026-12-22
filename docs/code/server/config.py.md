@@ -14,6 +14,7 @@ Loads and validates immutable runtime configuration from defaults, optional `ser
 | `stt_model` | `VOICEBRIDGE_STT_MODEL` | `whisper-v3-turbo-FLM` |
 | `translation` | `VOICEBRIDGE_TRANSLATION` | `placeholder` (`lemonade` enables VI→EN) |
 | `translation_model` | `VOICEBRIDGE_TRANSLATION_MODEL` | `hy-mt3-flash-1.8b-FLM` |
+| `screen_format` | `VOICEBRIDGE_SCREEN_FORMAT` | `both` (`IN: ... \| OUT: ...`; `output` = translation only) |
 | `tts` | `VOICEBRIDGE_TTS` | `sapi` (`kokoro` optional) |
 | `source_language` / `target_language` | `VOICEBRIDGE_SOURCE_LANGUAGE` / `TARGET_LANGUAGE` | `vi-VN` / `en-US` |
 | `ack_timeout` / `inference_timeout` | `VOICEBRIDGE_ACK_TIMEOUT` / `INFERENCE_TIMEOUT` | `1.0 s` / `50.0 s` |

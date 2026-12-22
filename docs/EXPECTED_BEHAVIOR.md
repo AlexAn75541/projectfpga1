@@ -74,7 +74,7 @@ This document defines the exact expected behavior of the **Basys 3 FPGA** (`xc7a
    - **`--backend mock`:** Skips all inference and returns `MOCK - NO TRANSLATION` with 50 ms of silence.
    - **`--backend google`:** Opt-in REST STT → Translate v2 → TTS (LINEAR16 16 kHz) using `GOOGLE_CLOUD_ACCESS_TOKEN`.
 4. **Text & audio playback:**
-   - Host sends `LCD_TEXT` (`0x11`, `seq = 0`, **1–192 printable ASCII bytes**). Vietnamese diacritics are transliterated (`đ/Đ → d/D`, combining marks stripped); dashboard `/api/state` preserves full Unicode.
+   - Host sends `LCD_TEXT` (`0x11`, `seq = 0`, **1–192 printable ASCII bytes**). When translating, `VOICEBRIDGE_SCREEN_FORMAT=both` (default) sends ordered **`IN: <input> | OUT: <output>`** (fairly truncated with `...` only on overflowing sides so both stay visible in order; set `output` for translation only), while TTS speaks **only** the clean English `output`. Vietnamese diacritics are transliterated (`đ/Đ → d/D`, combining marks stripped); dashboard/GUI state preserves full Unicode.
    - **LCD paging:** text ≤ 32 chars shows statically across 2 rows (16 chars each, space-padded). Text > 32 chars auto-pages every **2 s** (`PAGE_MS = 2000`) and wraps back to page 0.
    - Host sends `PLAY_PCM` (`0x12`, `seq = 1, 2, …`, up to 512 B) **stop-and-wait**, waiting for matching `ACK` (`0x05`) before sending the next frame. FPGA ACKs only after committing bytes into `play_fifo` (1,024 samples deep = 64 ms).
    - Once **512 samples (32 ms)** are buffered — or immediately when `PLAY_END` arrives for shorter replies — FPGA begins I²S playback, emits `PLAY_STARTED` (`0x06`), turns `LD1` **OFF**, and `LD2` **ON**.

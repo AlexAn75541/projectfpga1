@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import wave
 from array import array
 from dataclasses import dataclass
@@ -145,6 +146,44 @@ def text_value(data):
     if len(data) > MAX_TEXT:
         raise SpeechError("Speech service text exceeds 1500 characters")
     return data.strip().encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _ascii_clean(text: str) -> str:
+    transliterated = text.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFKD", transliterated)
+    ascii_chars = [ch if 32 <= ord(ch) <= 126 else " " for ch in decomposed if not unicodedata.combining(ch)]
+    return " ".join("".join(ascii_chars).split())
+
+
+def _clip(text: str, cap: int) -> str:
+    if len(text) <= cap:
+        return text
+    if cap <= 3:
+        return text[:cap]
+    return text[:cap - 3].rstrip() + "..."
+
+
+def format_screen_text(transcript: str, output: str, *, mode: str = "both", limit: int = 192) -> str:
+    if mode == "output":
+        return output
+    in_clean = _ascii_clean(transcript)
+    out_clean = _ascii_clean(output)
+    prefix_in = "IN: "
+    sep = " | OUT: "
+    budget = max(0, limit - len(prefix_in) - len(sep))
+    if len(in_clean) + len(out_clean) <= budget:
+        return f"{prefix_in}{in_clean}{sep}{out_clean}"
+    half = budget // 2
+    if len(in_clean) <= half:
+        in_cap = len(in_clean)
+        out_cap = budget - in_cap
+    elif len(out_clean) <= half:
+        out_cap = len(out_clean)
+        in_cap = budget - out_cap
+    else:
+        in_cap = half
+        out_cap = budget - in_cap
+    return f"{prefix_in}{_clip(in_clean, in_cap)}{sep}{_clip(out_clean, out_cap)}"
 
 
 def client_with(headers):
@@ -504,6 +543,7 @@ class Pipeline:
     def __init__(self, config, mode):
         self.mode = mode
         self.local_translation = config.translation
+        self.screen_format = config.screen_format
         self.engine = {"local": Lemonade, "google": Google}[mode](config) if mode != "mock" else None
         local_label = "Local · FLM translation" if self.local_translation == "lemonade" else "Local · no translation"
         self.label = {"local": local_label, "google": "Google Cloud · translation",
@@ -556,7 +596,7 @@ class Pipeline:
         publish(transcript=transcript)
         if self.mode == "google" or self.local_translation == "lemonade":
             output = stage("translation", lambda: self.engine.translate(budget, transcript))
-            display = output
+            display = format_screen_text(transcript, output, mode=self.screen_format)
         else:
             output = transcript
             display = ("UNTRANSLATED: " if self.local_translation == "placeholder" else "SOURCE: ") + transcript

@@ -130,7 +130,7 @@ In Vivado GUI click **File → Project → Open** and pick the `.xpr` matching y
 | Peripheral | Pmod Header | Key Rule |
 |---|---|---|
 | **INMP441** microphone | `JA1–JA6` (`J1/L2/J2/G2`) | **3.3 V** only; `SD` has internal pulldown |
-| **LCD1602** I²C (`0x27`) | `JB1–JB2, JB5–JB6` (`A14/A16`) | Open-drain, **3.3 V pull-ups only** |
+| **LCD1602** I²C (`0x27`) | `JB1–JB2, JB5–JB6` (`A14/A16`) | Open-drain, **3.3 V pull-ups only**; ordered `IN: ... \| OUT: ...` (swap guide in [WIRING_GUIDE.md](docs/WIRING_GUIDE.md)) |
 | **MAX98357A** + 8 Ω speaker | `JC1–JC5` *(default)* or `JA7–JA11` *(`legacy-ja`)* | External **5 V** `VIN` + common `GND`; speaker across `+`/`-` |
 | **Controls & LEDs** | On-board | `BTNU` reset · `BTNC` PTT · `SW0` `0`=PTT/`1`=VAD · `LD0–LD4` status |
 
@@ -186,6 +186,6 @@ Browse the full hub at **[docs/README.md](docs/README.md)** or jump straight to 
 |---|---|
 | Vivado 2025.2 XSim (`scripts\sim.ps1`) | **4/4 PASS** (`tb_audio`, `tb_i2c_lcd`, `tb_transport`, `tb_vad`) |
 | Routed bitstreams (`jc` / `legacy-ja`) | Positive slack (`+0.613 ns` / `+1.112 ns`), zero DRC errors |
-| Python unit tests (`server/tests`) | **23/23 OK** (`compileall` & `pip check` clean) |
+| Python unit tests (`server/tests`) | **24/24 OK** (`compileall` & `pip check` clean) |
 | Native Rust GUI (`gui/`) | **4/4 OK**, release `.exe` built cleanly (0 warnings) |
 | Physical board testing | Pending hardware availability — see [docs/TODO.md](docs/TODO.md) |

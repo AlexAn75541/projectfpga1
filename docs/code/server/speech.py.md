@@ -11,6 +11,7 @@ Speech pipeline supporting local **AMD Lemonade / FLM** (`whisper-v3-turbo-FLM` 
 | Symbol | Role |
 |---|---|
 | `pcm_as_wav` / `wave_to_pcm` | 16 kHz mono PCM16 conversion (fast-path zero-copy when already 16 kHz mono) |
+| `format_screen_text` | Formats `IN: <input> \| OUT: <output>` (ASCII-transliterated, fairly truncated ≤ 192 B; `output` mode returns translation only) |
 | `Budget` | Shared monotonic deadline + `threading.Event` cancellation guard |
 | `Lemonade` | Loopback-only (`127.0.0.1:13305`) HTTP adapter with cached readiness (`_verified`) and pinned `load_model()` |
 | `_SapiWorker` / `sapi_wave` | Persistent `powershell.exe` + `System.Speech` worker outputting 16 kHz mono PCM16 directly to memory |

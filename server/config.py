@@ -20,6 +20,7 @@ class Config:
     sapi_voice: str = ""
     translation: str = "placeholder"
     translation_model: str = "hy-mt3-flash-1.8b-FLM"
+    screen_format: str = "both"
     source_language: str = "vi-VN"
     target_language: str = "en-US"
     max_record_seconds: float = 25.0
@@ -58,6 +59,8 @@ class Config:
                 raise ValueError(f"{name} must be between 0.1 and {ceiling} seconds")
         if self.tts not in {"sapi", "kokoro"} or self.translation not in {"placeholder", "lemonade", "off"}:
             raise ValueError("TTS must be sapi or kokoro; translation must be placeholder, lemonade or off")
+        if self.screen_format not in {"both", "output"}:
+            raise ValueError("screen_format must be both or output")
         for name in ("source_language", "target_language"):
             if not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", getattr(self, name)):
                 raise ValueError(f"{name} must be a language tag such as en-US")

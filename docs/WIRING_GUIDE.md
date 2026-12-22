@@ -241,6 +241,22 @@ flowchart LR
 
 > PCF8574 pin map used by [../fpga/i2c_lcd.v](../fpga/i2c_lcd.v): `P0=RS`, `P1=RW`, `P2=E`, `P3=Backlight (active high)`, `P4–P7=D4–D7`.
 
+#### If you don't know which screen module you will get yet
+
+The FPGA already separates the UART/session logic from the display driver via `fpga/top.sv`'s generic `text_*` bus (`text_write`, `text_commit`, `text_index`, `text_byte`, `text_length`, up to **192 printable ASCII bytes** formatted as `IN: <input> | OUT: <output>`). **No wire-protocol or host-code changes** are needed to swap displays.
+
+When the screen arrives, check the **pin labels printed on the back**:
+
+| Screen module | How to identify it (back labels) | Pmod JB wiring (**3.3 V only**) | FPGA change required |
+|---|---|---|---|
+| **LCD1602 I²C** (`0x27`, default) | 4 pins: `GND`, `VCC`, `SDA`, `SCL` · 2×16 chars · PCF8574 backpack | `JB1=SCL`, `JB2=SDA`, `JB5=GND`, `JB6=3.3V` | **None** — works out of the box |
+| **LCD1602 I²C** (`0x3F`) | Same 4 pins · PCF8574A chip (address `0x3F`) | `JB1=SCL`, `JB2=SDA`, `JB5=GND`, `JB6=3.3V` | 1-line `I2C_ADDR` change in `fpga/i2c_lcd.v` + rebuild in Vivado GUI |
+| **LCD2004 I²C** (4×20 chars) | Same 4 pins (`GND/VCC/SDA/SCL`) · 4×20 display | `JB1=SCL`, `JB2=SDA`, `JB5=GND`, `JB6=3.3V` | Adjust row addressing / paging in `fpga/i2c_lcd.v` behind `text_*` bus |
+| **SSD1306 OLED** (128×64, I²C `0x3C`) | 4 pins: `GND`, `VCC`, `SCL`, `SDA` · small dark glass panel | `JB1=SCL`, `JB2=SDA`, `JB5=GND`, `JB6=3.3V` | Drop-in SSD1306 driver behind `fpga/top.sv`'s `text_*` bus |
+| **SPI TFT** (e.g., ST7735 / ILI9341) | 6–8 pins: `SCK/CLK`, `MOSI/SDA`, `CS`, `DC`, `RES/RST`, `VCC`, `GND` | `JB1=SCLK`, `JB2=MOSI`, `JB3=CS`, `JB4=DC`, `JB5=GND`, `JB6=3.3V` *(optional `JB7=RST`)* | Drop-in SPI display driver behind `fpga/top.sv`'s `text_*` bus |
+
+> Always confirm the module accepts **3.3 V logic** and power (`VCC` on `JB6`). Never feed 5 V pull-ups into `JB1`/`JB2`.
+
 ### C. MAX98357A amplifier + speaker → Pmod JC (default) or Legacy JA (bottom row)
 
 | MAX98357A / speaker pin | Default `jc` header | `jc` FPGA pin | Legacy `legacy-ja` header | `legacy-ja` FPGA pin | I/O note |

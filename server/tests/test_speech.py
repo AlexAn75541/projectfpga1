@@ -14,7 +14,7 @@ from unittest.mock import patch
 import httpx
 
 from server.config import Config
-from server.speech import Budget, Lemonade, Pipeline, SpeechError, pcm_as_wav, wave_to_pcm
+from server.speech import Budget, Lemonade, Pipeline, SpeechError, format_screen_text, pcm_as_wav, wave_to_pcm
 
 
 def budget():
@@ -149,7 +149,7 @@ class SpeechTests(unittest.TestCase):
             with self.run_with_transport(handler), patch.object(pipeline.engine, "transcribe", return_value=transcript), \
                  patch.object(pipeline.engine, "synthesize", return_value=pcm_as_wav(pcm)) as tts:
                 if finish == "stop":
-                    self.assertEqual(pipeline.run(pcm, limit, lambda **_: None), (english, pcm))
+                    self.assertEqual(pipeline.run(pcm, limit, lambda **_: None), ("IN: Xin chao! | OUT: Hello!", pcm))
                     tts.assert_called_once_with(limit, english)
                 else:
                     with self.assertRaises(SpeechError):
@@ -228,8 +228,26 @@ class SpeechTests(unittest.TestCase):
                                      "GOOGLE_CLOUD_QUOTA_PROJECT": "quota-project"}):
             with self.run_with_transport(handler):
                 result = Pipeline(Config(), "google").run(audio, budget(), lambda **_: None)
-        self.assertEqual(result, ("Hello", audio))
+        self.assertEqual(result, ("IN: Xin chao | OUT: Hello", audio))
         self.assertEqual(hosts, ["speech.googleapis.com", "translation.googleapis.com", "texttospeech.googleapis.com"])
+
+    def test_screen_text_orders_input_and_output_and_preserves_both_when_long(self):
+        self.assertEqual(format_screen_text("Đã nghe rõ!", "Heard you clearly!"), "IN: Da nghe ro! | OUT: Heard you clearly!")
+        self.assertEqual(format_screen_text("Xin chào!", "Hello!", mode="output"), "Hello!")
+
+        long_in = " ".join(["tieng"] * 50)
+        short_out = "Done."
+        formatted = format_screen_text(long_in, short_out, mode="both", limit=192)
+        self.assertLessEqual(len(formatted), 192)
+        self.assertTrue(formatted.startswith("IN: "))
+        self.assertIn("... | OUT: Done.", formatted)
+        self.assertLess(formatted.index("IN: "), formatted.index(" | OUT: "))
+        self.assertTrue(all(32 <= ord(ch) <= 126 for ch in formatted))
+
+        both_long = format_screen_text("a " * 120, "b " * 120, mode="both", limit=192)
+        self.assertLessEqual(len(both_long), 192)
+        self.assertIn("... | OUT: ", both_long)
+        self.assertTrue(both_long.endswith("..."))
 
     def test_lemonade_caches_readiness_and_invalidates_on_post_error(self):
         meta_calls = 0
