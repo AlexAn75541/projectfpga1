@@ -29,6 +29,8 @@ The default `jc` profile puts the amplifier on JC. Use `-Wiring legacy-ja` only 
 
 ## Wiring
 
+See [WIRING_GUIDE.md](WIRING_GUIDE.md) for visual 2×6 Pmod header maps, system/power Mermaid diagram, and the pre-power safety checklist.
+
 | Signal | Basys 3 header | FPGA pin | Direction at FPGA |
 |---|---|---|---|
 | INMP441 SCK | JA1 | J1 | Output |

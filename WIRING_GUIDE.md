@@ -1,0 +1,184 @@
+# VoiceBridge Round 1 — Component & Wiring Guide
+
+Visual pin-by-pin wiring guide for the **Digilent Basys 3** (`xc7a35tcpg236-1`), verified against [fpga/basys3.xdc](fpga/basys3.xdc) (`jc` default) and [fpga/basys3_legacy_ja.xdc](fpga/basys3_legacy_ja.xdc) (`legacy-ja` alternate).
+
+> [!CAUTION]
+> **Voltage safety before powering on:**
+> - **INMP441** and **LCD1602 I²C pull-ups** MUST run at **3.3 V** — never 5 V.
+> - **MAX98357A `VIN`** uses an **external 5 V supply**, sharing a **common GND** with the Basys 3. Never connect `JC6` (or `JA12`) 3.3 V to `VIN`, and do **not** wire `SD/EN` to the FPGA if your amp module pulls `SD/EN` up to 5 V.
+> - Match the programmed bitstream (`voicebridge-jc.bit` vs `voicebridge-legacy-ja.bit`) to the exact header where your MAX98357A is plugged in.
+
+---
+
+## 1. Component overview
+
+| Component | Qty | Voltage | Interface | Basys 3 connection | Role |
+|---|---:|---|---|---|---|
+| **Digilent Basys 3** (`xc7a35tcpg236-1`) | 1 | USB 5 V (3.3 V I/O) | JTAG + USB-UART | Micro-USB to Windows PC | I²S audio, PTT/VAD, CRC framing, LCD driver |
+| **INMP441** MEMS mic | 1 | **3.3 V** | I²S (input, left slot) | **Pmod JA** (`JA1–JA6`) | 16 kHz mono Vietnamese voice capture |
+| **LCD1602** + **PCF8574** backpack (`0x27`) | 1 | **3.3 V** (with 3.3 V pull-ups) | I²C (open-drain) | **Pmod JB** (`JB1–JB2, JB5–JB6`) | Displays English ASCII text (2×16, auto-pages every 2 s) |
+| **MAX98357A** I²S amplifier | 1 | **External 5 V** (3.3 V logic) | I²S (output, mono) | **Pmod JC** (`JC1–JC5`, default) or **JA7–JA11** (`legacy-ja`) | Drives the 8 Ω speaker |
+| **8 Ω speaker** | 1 | Driven by amp | Differential BTL (`+`/`-`) | **MAX98357A** speaker terminals | Plays English TTS audio |
+| **External 5 V power supply** | 1 | **5 V DC** | Power | Amp `VIN` + common `GND` (`JC5`/`JA11`) | Powers MAX98357A safely |
+| **Windows 11 host PC** | 1 | — | USB-UART 921600 8N1 | Basys 3 Micro-USB (`COM5`) | Local Lemonade/FLM STT + translation + SAPI TTS + dashboard |
+
+---
+
+## 2. System & power wiring diagram
+
+```mermaid
+flowchart LR
+  subgraph PC["Windows 11 Host (no PC mic/speaker)"]
+    HOST["program.cmd --start\n921600 8N1 · COM5\nLemonade FLM + SAPI"]
+  end
+
+  subgraph FPGA["Digilent Basys 3 (3.3 V I/O, 100 MHz)"]
+    UART["USB-UART\nA18 TX / B18 RX"]
+    JA["Pmod JA (top)\nJA1–JA6"]
+    JB["Pmod JB (top)\nJB1–JB2, JB5–JB6"]
+    JC["Pmod JC (top)\nJC1–JC5\n(or Legacy JA7–JA11)"]
+    CTRL["On-board\nBTNU / BTNC / SW0\nLD0–LD4"]
+  end
+
+  subgraph MIC["INMP441 Mic (3.3 V)"]
+    M["SCK / WS / SD / L/R\nGND / VDD"]
+  end
+
+  subgraph LCD["LCD1602 + PCF8574 (0x27, 3.3 V)"]
+    L["SCL / SDA\n(3.3 V pull-ups)\nGND / VCC"]
+  end
+
+  subgraph AMP["MAX98357A Amp"]
+    A["BCLK / LRC / DIN / SD\nGND / VIN"]
+  end
+
+  PSU["External 5 V DC\nPower Supply"]
+  SPK["8 Ohm Speaker\n(+ / - terminals)"]
+
+  PC <-->|"Micro-USB\n(JTAG + 921600 UART)"| UART
+  JA -->|"3.3 V I2S + 3.3 V power"| M
+  JB <-->|"3.3 V Open-Drain I2C + 3.3 V power"| L
+  JC -->|"3.3 V I2S + common GND\n(leave JC6 3.3 V open!)"| A
+  PSU -->|"5 V to VIN"| A
+  PSU ---|"Common GND"| A
+  A <-->|"SPK+ / SPK- (BTL)"| SPK
+```
+
+---
+
+## 3. Visual Pmod header pin maps (front view, 2×6)
+
+On the Basys 3, each Pmod header has **two rows of 6 pins** (top row = pins **1–6**, bottom row = pins **7–12**). Pins **5 & 11** are **GND**; pins **6 & 12** are **3.3 V**.
+
+### Pmod JA — Microphone (top row) & optional legacy amp (bottom row)
+
+```text
+          Pin 1        Pin 2        Pin 3        Pin 4        Pin 5        Pin 6
+        +------------+------------+------------+------------+------------+------------+
+  TOP   | JA1 (J1)   | JA2 (L2)   | JA3 (J2)   | JA4 (G2)   | JA5 (GND)  | JA6 (3.3V) |
+        | MIC SCK    | MIC WS     | MIC SD     | MIC L/R    | MIC GND    | MIC VDD    |
+        +------------+------------+------------+------------+------------+------------+
+  BOT   | JA7 (H1)   | JA8 (K2)   | JA9 (H2)   | JA10 (G3)  | JA11 (GND) | JA12 (3.3V)|
+        | [leg] BCLK | [leg] LRC  | [leg] DIN  | [leg] SD   | [leg] GND  | DO NOT USE |
+        +------------+------------+------------+------------+------------+------------+
+          Pin 7        Pin 8        Pin 9        Pin 10       Pin 11       Pin 12
+```
+
+- **Default `jc` build:** leave the bottom row (`JA7–JA12`) empty.
+- **Alternate `legacy-ja` build (`voicebridge-legacy-ja.bit`):** plug the MAX98357A signals into `JA7–JA11` and leave `JA12` disconnected.
+
+### Pmod JB — LCD1602 I²C backpack (3.3 V only)
+
+```text
+          Pin 1        Pin 2        Pin 3        Pin 4        Pin 5        Pin 6
+        +------------+------------+------------+------------+------------+------------+
+  TOP   | JB1 (A14)  | JB2 (A16)  | JB3 (B15)  | JB4 (B16)  | JB5 (GND)  | JB6 (3.3V) |
+        | LCD SCL    | LCD SDA    | (unused)   | (unused)   | LCD GND    | LCD VCC    |
+        +------------+------------+------------+------------+------------+------------+
+  BOT   | JB7        | JB8        | JB9        | JB10       | JB11 (GND) | JB12 (3.3V)|
+        | (unused)   | (unused)   | (unused)   | (unused)   | (unused)   | (unused)   |
+        +------------+------------+------------+------------+------------+------------+
+          Pin 7        Pin 8        Pin 9        Pin 10       Pin 11       Pin 12
+```
+
+- `JB1` and `JB2` are **open-drain**. External pull-up resistors (e.g., 4.7 kΩ) on `SCL`/`SDA` must connect to **3.3 V**, not 5 V.
+
+### Pmod JC — MAX98357A amplifier (default `jc` profile)
+
+```text
+          Pin 1        Pin 2        Pin 3        Pin 4        Pin 5        Pin 6
+        +------------+------------+------------+------------+------------+------------+
+  TOP   | JC1 (K17)  | JC2 (M18)  | JC3 (N17)  | JC4 (P18)  | JC5 (GND)  | JC6 (3.3V) |
+        | AMP BCLK   | AMP LRC    | AMP DIN    | AMP SD/EN* | Common GND | DO NOT USE |
+        +------------+------------+------------+------------+------------+------------+
+  BOT   | JC7        | JC8        | JC9        | JC10       | JC11 (GND) | JC12 (3.3V)|
+        | (unused)   | (unused)   | (unused)   | (unused)   | (unused)   | (unused)   |
+        +------------+------------+------------+------------+------------+------------+
+          Pin 7        Pin 8        Pin 9        Pin 10       Pin 11       Pin 12
+```
+
+`*` Leave `SD/EN` unconnected to the FPGA if your MAX98357A breakout board pulls `SD/EN` up to **5 V**.
+
+---
+
+## 4. Detailed pin-to-pin wiring tables
+
+### A. INMP441 microphone → Pmod JA (top row)
+
+| INMP441 pin | Basys 3 header | FPGA pin | Direction (FPGA) | I/O note |
+|---|---|---|---|---|
+| `SCK` | **JA1** | `J1` | Output | Shared I²S bit clock (2.048 MHz) |
+| `WS` | **JA2** | `L2` | Output | Shared I²S word select (16 kHz) |
+| `SD` | **JA3** | `J2` | Input | Internal `PULLDOWN` enabled in XDC |
+| `L/R` | **JA4** | `G2` | Output | Driven LOW (`0`) = left channel (or tie `L/R` to GND) |
+| `GND` | **JA5** | — | Ground | Common ground |
+| `VDD` | **JA6** | — | 3.3 V | Power from Basys 3 Pmod 3.3 V |
+
+### B. LCD1602 I²C (PCF8574 `0x27`) → Pmod JB (top row)
+
+| LCD backpack pin | Basys 3 header | FPGA pin | Direction (FPGA) | I/O note |
+|---|---|---|---|---|
+| `SCL` | **JB1** | `A14` | Open-drain | External pull-up to **3.3 V only** |
+| `SDA` | **JB2** | `A16` | Open-drain | External pull-up to **3.3 V only** |
+| `GND` | **JB5** | — | Ground | Common ground |
+| `VCC` | **JB6** | — | 3.3 V | Must support 3.3 V logic & pull-ups |
+
+> PCF8574 pin map used by [fpga/i2c_lcd.v](fpga/i2c_lcd.v): `P0=RS`, `P1=RW`, `P2=E`, `P3=Backlight (active high)`, `P4–P7=D4–D7`.
+
+### C. MAX98357A amplifier + speaker → Pmod JC (default) or Legacy JA (bottom row)
+
+| MAX98357A / speaker pin | Default `jc` header | `jc` FPGA pin | Legacy `legacy-ja` header | `legacy-ja` FPGA pin | I/O note |
+|---|---|---|---|---|---|
+| `BCLK` | **JC1** | `K17` | **JA7** | `H1` | Output (shared 2.048 MHz bit clock) |
+| `LRC` | **JC2** | `M18` | **JA8** | `K2` | Output (shared 16 kHz word select) |
+| `DIN` | **JC3** | `N17` | **JA9** | `H2` | Output (mono audio duplicated L+R) |
+| `SD` / `EN` | **JC4** | `P18` | **JA10** | `G3` | Output (`!rst`). **Do not connect** if pulled to 5 V! |
+| `GND` | **JC5** | — | **JA11** | — | Bond to **external 5 V supply GND** |
+| `VIN` | **External 5 V** | — | **External 5 V** | — | Leave `JC6` / `JA12` (3.3 V) **unconnected** |
+| `SPK+` / `SPK-` | **8 Ω speaker** | — | **8 Ω speaker** | — | Wire speaker **between `+` and `-`**, never to GND |
+
+### D. On-board Basys 3 controls, status LEDs, clock & USB-UART
+
+| Signal | Basys 3 label | FPGA pin | Direction | Function |
+|---|---|---|---|---|
+| Clock | On-board osc. | `W5` | Input | 100 MHz system clock |
+| USB-UART TX | Micro-USB | `A18` | Output | FPGA → PC (`921600 8N1`) |
+| USB-UART RX | Micro-USB | `B18` | Input | PC → FPGA (`921600 8N1`) |
+| Reset | **BTNU** | `T18` | Input | Active-high reset (`IDLE`, `turn=0`, LCD re-init) |
+| Push-to-talk | **BTNC** | `U18` | Input | Active-high PTT (10 ms debounce; when `SW0=0`) |
+| Talk mode | **SW0** | `V17` | Input | `0` = PTT, `1` = Auto-VAD |
+| Status `LD0` | **LD0** | `U16` | Output | Recording / draining mic PCM |
+| Status `LD1` | **LD1** | `E19` | Output | Processing / waiting for host reply |
+| Status `LD2` | **LD2** | `U19` | Output | Playing audio to MAX98357A |
+| Status `LD3` | **LD3** | `V19` | Output | Fault (or LCD absent / NACK at `0x27`) |
+| Status `LD4` | **LD4** | `W18` | Output | Idle / ready for next turn |
+
+---
+
+## 5. Quick pre-power checklist
+
+1. **Header check:** Verify whether MAX98357A is on **JC1–JC4** (`jc`) or **JA7–JA10** (`legacy-ja`).
+2. **No 5 V on FPGA pins:** Confirm `VIN` goes to external 5 V only, `JC6`/`JA12` are empty, `SD/EN` is not pulled to 5 V, and LCD I²C pull-ups are **3.3 V**.
+3. **Common ground:** Verify continuity between Basys 3 GND (`JA5`/`JB5`/`JC5`), INMP441 GND, LCD GND, MAX98357A GND, and external 5 V supply GND.
+4. **Speaker wiring:** Verify the 8 Ω speaker connects across MAX98357A `+` and `-` (neither terminal grounded).
+5. **USB & bitstream match:** Connect Basys 3 Micro-USB to Windows (`COM5`), then program the matching image (`voicebridge-jc.bit` or `voicebridge-legacy-ja.bit`). Proceed to [EXPECTED_BEHAVIOR.md](EXPECTED_BEHAVIOR.md) Stage B → F.

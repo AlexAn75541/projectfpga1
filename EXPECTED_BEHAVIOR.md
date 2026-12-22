@@ -2,7 +2,7 @@
 
 This document defines the exact expected behavior of the **Basys 3 FPGA** (`xc7a35tcpg236-1`, 100 MHz), the **USB-UART protocol**, and the **Windows 11 host** — grounded directly in `fpga/`, `docs/protocol.md`, and `server/` — followed by an ordered checklist to verify everything from simulation through live hardware.
 
-> For wiring diagrams and setup commands see [README.md](README.md). For the wire format and golden frames see [docs/protocol.md](docs/protocol.md). For current verified status see [AGENTS.md](AGENTS.md).
+> For visual pin-by-pin wiring diagrams and Pmod header maps see [WIRING_GUIDE.md](WIRING_GUIDE.md). For setup commands see [README.md](README.md). For the wire format and golden frames see [docs/protocol.md](docs/protocol.md). For current verified status see [AGENTS.md](AGENTS.md).
 
 ---
 
