@@ -163,28 +163,55 @@ impl TtsEngine {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelTarget {
+    All,
+    Stt,
+    Translation,
+}
+
+impl ModelTarget {
+    pub const fn as_cli_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Stt => "stt",
+            Self::Translation => "translation",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OneShotKind {
     Ports,
     Doctor,
     Warmup,
+    LoadModel(ModelTarget),
+    UnloadModel(ModelTarget),
 }
 
 impl OneShotKind {
-    pub const fn as_flag(self) -> &'static str {
-        match self {
-            Self::Ports => "--ports",
-            Self::Doctor => "--doctor",
-            Self::Warmup => "--warmup",
-        }
-    }
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::Ports => "Ports",
             Self::Doctor => "Doctor",
             Self::Warmup => "Warmup",
+            Self::LoadModel(ModelTarget::All) => "Load All",
+            Self::LoadModel(ModelTarget::Stt) => "Load STT",
+            Self::LoadModel(ModelTarget::Translation) => "Load TR",
+            Self::UnloadModel(ModelTarget::All) => "Unload All",
+            Self::UnloadModel(ModelTarget::Stt) => "Unload STT",
+            Self::UnloadModel(ModelTarget::Translation) => "Unload TR",
         }
     }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ModelStatusInfo {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub stt_loaded: bool,
+    #[serde(default)]
+    pub translation_loaded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,6 +300,7 @@ impl Default for SessionConfig {
 #[derive(Debug)]
 pub enum CliEvent {
     Ports(Vec<PortEntry>),
+    ModelStatus(ModelStatusInfo),
     OneShotDone {
         kind: OneShotKind,
         success: bool,
@@ -488,25 +516,49 @@ pub fn parse_ports(output: &str) -> Vec<PortEntry> {
     entries
 }
 
+pub fn refresh_model_status<F>(root: PathBuf, cfg: SessionConfig, emit: F)
+where
+    F: Fn(CliEvent) + Send + Sync + 'static,
+{
+    thread::spawn(move || {
+        let mut cmd = build_command(&root, &cfg, &["--model-status"]);
+        if let Ok(out) = cmd.output() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let info = serde_json::from_str::<ModelStatusInfo>(stdout.trim()).unwrap_or_default();
+            emit(CliEvent::ModelStatus(info));
+        } else {
+            emit(CliEvent::ModelStatus(ModelStatusInfo::default()));
+        }
+    });
+}
+
 pub fn run_one_shot<F>(root: PathBuf, cfg: SessionConfig, kind: OneShotKind, emit: F)
 where
     F: Fn(CliEvent) + Send + Sync + 'static,
 {
     thread::spawn(move || {
-        let mut cmd = if kind == OneShotKind::Ports {
-            let (program, prefix) = resolve_python(&root);
-            let mut c = Command::new(program);
-            c.current_dir(&root)
-                .args(prefix)
-                .args(["-X", "utf8", "-B", "-m", "server", "--ports"]);
-            if cfg.debug_verbose {
-                c.arg("--debug").env("VOICEBRIDGE_DEBUG", "1");
+        let mut cmd = match kind {
+            OneShotKind::Ports => {
+                let (program, prefix) = resolve_python(&root);
+                let mut c = Command::new(program);
+                c.current_dir(&root)
+                    .args(prefix)
+                    .args(["-X", "utf8", "-B", "-m", "server", "--ports"]);
+                if cfg.debug_verbose {
+                    c.arg("--debug").env("VOICEBRIDGE_DEBUG", "1");
+                }
+                #[cfg(windows)]
+                c.creation_flags(CREATE_NO_WINDOW);
+                c
             }
-            #[cfg(windows)]
-            c.creation_flags(CREATE_NO_WINDOW);
-            c
-        } else {
-            build_command(&root, &cfg, &[kind.as_flag()])
+            OneShotKind::Doctor => build_command(&root, &cfg, &["--doctor"]),
+            OneShotKind::Warmup => build_command(&root, &cfg, &["--warmup"]),
+            OneShotKind::LoadModel(target) => {
+                build_command(&root, &cfg, &["--load-model", target.as_cli_str()])
+            }
+            OneShotKind::UnloadModel(target) => {
+                build_command(&root, &cfg, &["--unload-model", target.as_cli_str()])
+            }
         };
 
         match cmd.output() {
@@ -638,6 +690,15 @@ mod tests {
         assert_eq!(ports[1].device, "COM4");
         assert!(!ports[1].is_fpga);
         assert_eq!(parse_ports("No serial ports found.\n"), &[]);
+        assert_eq!(ModelTarget::Translation.as_cli_str(), "translation");
+        let Ok(status) = serde_json::from_str::<ModelStatusInfo>(
+            r#"{"available":true,"stt_loaded":true,"translation_loaded":false}"#,
+        ) else {
+            panic!("expected valid ModelStatusInfo JSON");
+        };
+        assert!(status.available);
+        assert!(status.stt_loaded);
+        assert!(!status.translation_loaded);
     }
 
     #[test]

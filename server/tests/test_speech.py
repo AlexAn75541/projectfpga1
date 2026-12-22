@@ -237,6 +237,42 @@ class SpeechTests(unittest.TestCase):
         self.assertIn("from English into natural Vietnamese", seen["prompt"])
         self.assertEqual(display, "IN: Hello | OUT: Xin chao")
 
+    def test_unload_targeted_preload_and_model_status(self):
+        unloaded = []
+        loaded = []
+
+        def handler(req):
+            if req.url.path.endswith("/health"):
+                return httpx.Response(200, json={"all_models_loaded": [
+                    {"model_name": Config().stt_model, "status": "ready", "pinned": True},
+                ]})
+            if req.url.path.endswith("/system-info"):
+                return httpx.Response(200, json={"recipes": {"flm": {
+                    "default_backend": "npu", "backends": {"npu": {"state": "installed"}}}}})
+            if req.method == "GET":
+                return httpx.Response(200, json={"recipe": "flm", "downloaded": True, "labels": ["transcription", "chat"]})
+            if req.url.path.endswith("/load"):
+                loaded.append(json.loads(req.content)["model_name"])
+                return httpx.Response(200, json={"status": "success"})
+            if req.url.path.endswith("/unload"):
+                unloaded.append(json.loads(req.content)["model_name"])
+                return httpx.Response(200, json={"status": "success"})
+            self.fail(f"Unexpected request: {req.method} {req.url.path}")
+
+        cfg = replace(Config(), lemonade_startup="asis")
+        pipe = Pipeline(cfg, "local")
+        with self.run_with_transport(handler):
+            status = pipe.model_status(budget())
+            self.assertTrue(status["available"])
+            self.assertTrue(status["stt_loaded"])
+            self.assertFalse(status["translation_loaded"])
+            pipe.preload(budget(), target="translation")
+            self.assertEqual(loaded, [cfg.translation_model])
+            pipe.unload(budget(), target="translation")
+            self.assertEqual(unloaded, [cfg.translation_model])
+            pipe.unload(budget(), target="all")
+            self.assertEqual(unloaded, [cfg.translation_model, cfg.stt_model, cfg.translation_model])
+
     def test_missing_models_cloud_catalog_and_redirect_never_post_audio(self):
         system = {"recipes": {"flm": {"default_backend": "npu", "backends": {"npu": {"state": "installed"}}}}}
         for response in (

@@ -317,6 +317,27 @@ class Lemonade:
                   round((time.monotonic() - started) * 1000))
         return result
 
+    def unload_model(self, budget, name: str | None = None):
+        started = time.monotonic()
+        body = {"model_name": name} if name else {}
+        raw = request(self.headers, budget, "POST", httpx.URL(self.base + "/unload"), json=body)
+        if name is None:
+            self._loaded.clear()
+        else:
+            self._loaded = {k for k in self._loaded if k[0] != name}
+        result = read_json(raw)
+        if isinstance(result, dict) and result.get("status") not in (None, "success", "ok", "unloaded", "not_loaded"):
+            raise SpeechError(f"{name or 'all'}: unexpected unload status")
+        LOG.debug("Lemonade unload_model name=%s status=%s ms=%d",
+                  name or "all",
+                  result.get("status") if isinstance(result, dict) else "ok",
+                  round((time.monotonic() - started) * 1000))
+        return result
+
+    def loaded_models(self, budget) -> list[dict]:
+        health = self.get(budget, "/health")
+        return [m for m in health.get("all_models_loaded", []) if isinstance(m, dict)]
+
     def transcribe(self, budget, pcm):
         config = self.config
         self._ensure_loaded(budget, config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"})
@@ -655,26 +676,62 @@ class Pipeline:
         if self.mode == "local" and self.engine.config.tts == "sapi":
             warmup_sapi(self.engine.config.sapi_voice, budget=budget)
 
-    def preload(self, budget, report=None, *, pin: bool | None = None):
+    def preload(self, budget, report=None, *, pin: bool | None = None, target: str = "all"):
         if self.mode != "local":
             return
         config = self.engine.config
-        steps = [
-            (config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"}),
-            (config.translation_model, "chat", {"flm"}),
-        ]
-        if config.tts == "kokoro":
+        steps = []
+        if target in {"all", "stt"}:
+            steps.append((config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"}))
+        if target in {"all", "translation"}:
+            steps.append((config.translation_model, "chat", {"flm"}))
+        if config.tts == "kokoro" and target in {"all", "tts"}:
             steps.append((config.tts_model, "tts", {"kokoro"}))
         for name, feature, recipes in steps:
             started = time.monotonic()
             self.engine.load_model(budget, name, feature, recipes, pinned=pin)
             if report:
                 report(name, round((time.monotonic() - started) * 1000))
-        if config.tts == "sapi":
+        if config.tts == "sapi" and target in {"all", "tts"}:
             started = time.monotonic()
             self.warmup(budget)
             if report:
                 report("sapi", round((time.monotonic() - started) * 1000))
+
+    def unload(self, budget, report=None, *, target: str = "all"):
+        if self.mode != "local":
+            return
+        config = self.engine.config
+        names = []
+        if target in {"all", "stt"}:
+            names.append(config.stt_model)
+        if target in {"all", "translation"}:
+            names.append(config.translation_model)
+        if config.tts == "kokoro" and target in {"all", "tts"}:
+            names.append(config.tts_model)
+        for name in names:
+            started = time.monotonic()
+            self.engine.unload_model(budget, name)
+            if report:
+                report(name, round((time.monotonic() - started) * 1000))
+
+    def model_status(self, budget) -> dict:
+        if self.mode != "local":
+            return {"available": False, "stt_loaded": False, "translation_loaded": False, "loaded": []}
+        config = self.engine.config
+        loaded = self.engine.loaded_models(budget)
+        names = {m.get("model_name") for m in loaded if m.get("model_name")}
+        return {
+            "available": True,
+            "stt_model": config.stt_model,
+            "translation_model": config.translation_model,
+            "stt_loaded": config.stt_model in names,
+            "translation_loaded": config.translation_model in names,
+            "loaded": [
+                {"model_name": m.get("model_name", ""), "status": m.get("status", ""), "pinned": bool(m.get("pinned"))}
+                for m in loaded
+            ],
+        }
 
     def close(self):
         close_sapi_worker()

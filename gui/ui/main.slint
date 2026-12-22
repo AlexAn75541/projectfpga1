@@ -114,6 +114,9 @@ export component MainWindow inherits MaterialWindow {
     in_out property <string> lemonade_flm_args: "--pmode turbo";
     in_out property <bool> lemonade_pin: true;
     in_out property <bool> lemonade_save_options: false;
+    in property <bool> stt_loaded: false;
+    in property <bool> tr_loaded: false;
+    in property <string> model_status_text: "Model status: checking…";
     in_out property <string> stt_model: "whisper-v3-turbo-FLM";
     in_out property <string> translation_model: "hy-mt3-flash-1.8b-FLM";
     in_out property <int> tts_index: 0; // 0=sapi, 1=kokoro
@@ -137,6 +140,10 @@ export component MainWindow inherits MaterialWindow {
     callback auto_connect_scan();
     callback run_doctor();
     callback run_warmup();
+    callback load_all_models();
+    callback unload_all_models();
+    callback toggle_stt_model();
+    callback toggle_tr_model();
     callback toggle_session();
     callback clear_history();
     callback clear_logs();
@@ -522,6 +529,57 @@ export component MainWindow inherits MaterialWindow {
                                                 checked <=> root.lemonade_save_options;
                                                 enabled: !root.session_running;
                                             }
+                                        }
+                                    }
+
+                                    HorizontalDivider {}
+
+                                    MaterialText {
+                                        text: "Model Memory (Load / Unload)";
+                                        style: MaterialTypography.label_medium;
+                                        color: MaterialPalette.primary;
+                                    }
+
+                                    MaterialText {
+                                        text: root.model_status_text;
+                                        style: MaterialTypography.label_small;
+                                        color: MaterialPalette.on_surface_variant;
+                                        wrap: word_wrap;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        TonalButton {
+                                            text: "Load All";
+                                            horizontal_stretch: 1;
+                                            enabled: !root.tool_busy && !root.session_running;
+                                            clicked => { root.load_all_models(); }
+                                        }
+
+                                        OutlineButton {
+                                            text: "Unload All";
+                                            horizontal_stretch: 1;
+                                            enabled: !root.tool_busy && !root.session_running;
+                                            clicked => { root.unload_all_models(); }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        OutlineButton {
+                                            text: root.stt_loaded ? "Unload STT" : "Load STT";
+                                            horizontal_stretch: 1;
+                                            enabled: !root.tool_busy && !root.session_running;
+                                            clicked => { root.toggle_stt_model(); }
+                                        }
+
+                                        OutlineButton {
+                                            text: root.tr_loaded ? "Unload TR" : "Load TR";
+                                            horizontal_stretch: 1;
+                                            enabled: !root.tool_busy && !root.session_running;
+                                            clicked => { root.toggle_tr_model(); }
                                         }
                                     }
                                 }

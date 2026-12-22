@@ -14,6 +14,9 @@ CLI entry point for the Windows host (`python -m server`, wrapped by `program.cm
 | `--devices` (or `devices`) | Lists connected serial COM **and** Windows USB/FPGA PnP devices without opening ports (supports `--json` and `--debug`) |
 | `--doctor` | Read-only check of Python packages, `auto`/manual `COM` resolution, Lemonade slot limits (`unlimited`), loaded/pinned models, and PowerShell SAPI presence |
 | `--warmup` | Preloads and **pins** downloaded local Lemonade FLM models and warms the persistent SAPI worker (`--no-pin` to opt out) |
+| `--load-model [all\|stt\|translation\|tts]` | Loads Lemonade model(s) using the selected startup flags |
+| `--unload-model [all\|stt\|translation\|tts]` | Unloads Lemonade model(s) from memory |
+| `--model-status` | Prints JSON loaded status for the configured STT and translation models |
 | `--cli` | Runs the serial bridge in terminal JSON-line mode (no HTTP server) |
 | `--watch-stdin` | Stops gracefully when stdin closes (used by `gui/` for clean `COM` release) |
 | `--start` | Runs the serial bridge with the optional loopback-only FastAPI view (`127.0.0.1:8765`) |

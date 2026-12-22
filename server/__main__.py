@@ -123,6 +123,12 @@ def main(argv=None):
     parser.add_argument("--watch-stdin", action="store_true", help="Stop cleanly when stdin closes (for GUI wrappers)")
     modes.add_argument("--doctor", action="store_true", help="Check dependencies, serial enumeration, and model readiness without inference")
     modes.add_argument("--warmup", action="store_true", help="Preload and pin downloaded local Lemonade models and warm SAPI without opening serial")
+    modes.add_argument("--load-model", nargs="?", const="all", choices=("all", "stt", "translation", "tts"),
+                       help="Load Lemonade model(s) using the selected startup flags (default: all)")
+    modes.add_argument("--unload-model", nargs="?", const="all", choices=("all", "stt", "translation", "tts"),
+                       help="Unload Lemonade model(s) from memory (default: all)")
+    modes.add_argument("--model-status", action="store_true",
+                       help="Print JSON loaded status of configured Lemonade models without opening serial")
     modes.add_argument("--ports", action="store_true", help="List serial ports without opening them")
     modes.add_argument("--devices", action="store_true", help="List connected serial and USB/FPGA devices without opening them")
     parser.add_argument("--json", action="store_true", help="With --devices or --ports, emit JSON output")
@@ -152,8 +158,18 @@ def main(argv=None):
     args.ports |= args.command == "ports"
     args.devices |= args.command == "devices"
     # --start --cli is accepted as an explicit dashboard-off override.
-    if sum((args.start or args.cli, args.doctor, args.warmup, args.ports, args.devices)) > 1:
-        parser.error("Choose --start/--cli, --doctor, --warmup, --ports, or --devices")
+    mode_flags = (
+        args.start or args.cli,
+        args.doctor,
+        args.warmup,
+        args.load_model is not None,
+        args.unload_model is not None,
+        args.model_status,
+        args.ports,
+        args.devices,
+    )
+    if sum(mode_flags) > 1:
+        parser.error("Choose one command: --start/--cli, --doctor, --warmup, --load-model, --unload-model, --model-status, --ports, or --devices")
     if args.devices:
         log_path = setup_logging(debug=args.debug, mode="devices", log_dir=args.log_dir, log_file=args.log_file)
         if log_path is not None:
@@ -189,14 +205,22 @@ def main(argv=None):
             return 0
         finally:
             close_logging()
-    if not (args.start or args.cli or args.doctor or args.warmup):
+    if not (args.start or args.cli or args.doctor or args.warmup or args.load_model is not None or args.unload_model is not None or args.model_status):
         parser.print_help()
         return 0
     if args.auto_connect and args.port and args.port.strip().casefold() != "auto":
         parser.error("Cannot combine --auto-connect with an explicit --port")
     selected_port = "auto" if args.auto_connect else args.port
 
-    mode_name = "doctor" if args.doctor else "warmup" if args.warmup else "cli" if args.cli else "start"
+    mode_name = (
+        "doctor" if args.doctor
+        else "warmup" if args.warmup
+        else "load" if args.load_model is not None
+        else "unload" if args.unload_model is not None
+        else "model-status" if args.model_status
+        else "cli" if args.cli
+        else "start"
+    )
     log_path = setup_logging(debug=args.debug, mode=mode_name, log_dir=args.log_dir, log_file=args.log_file)
     if log_path is not None:
         print(f"Debug log: {log_path}", file=sys.stderr)
@@ -218,11 +242,60 @@ def main(argv=None):
         close_logging()
         parser.error(str(exc))
     log_startup_context(LOG, mode=mode_name, config=config, backend=args.backend, log_path=log_path)
+    if args.model_status:
+        try:
+            status = pipeline.model_status(Budget(time.monotonic() + 8, threading.Event()))
+            print(json.dumps(status, ensure_ascii=False))
+            return 0
+        except SpeechError as exc:
+            print(json.dumps({"available": False, "stt_loaded": False, "translation_loaded": False, "loaded": [], "error": str(exc)}, ensure_ascii=False))
+            return 1
+        finally:
+            close_logging()
     if args.doctor:
         try:
             ok = doctor(config, pipeline)
             LOG.debug("Doctor completed ok=%s", ok)
             return 0 if ok else 1
+        finally:
+            close_logging()
+    if args.load_model is not None:
+        if pipeline.mode != "local":
+            print(f"Load skipped: backend is {pipeline.mode} (local only).")
+            close_logging()
+            return 0
+        pin_override = False if args.no_pin else None
+        print(f"Loading Lemonade model target={args.load_model} ({config.lemonade_startup})…")
+        try:
+            pipeline.preload(
+                Budget(time.monotonic() + 180, threading.Event()),
+                report=lambda name, ms: print(f"  {name}: loaded ({ms} ms)"),
+                pin=pin_override,
+                target=args.load_model,
+            )
+            return 0
+        except SpeechError as exc:
+            print(f"Load failed: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            pipeline.close()
+            close_logging()
+    if args.unload_model is not None:
+        if pipeline.mode != "local":
+            print(f"Unload skipped: backend is {pipeline.mode} (local only).")
+            close_logging()
+            return 0
+        print(f"Unloading Lemonade model target={args.unload_model}…")
+        try:
+            pipeline.unload(
+                Budget(time.monotonic() + 60, threading.Event()),
+                report=lambda name, ms: print(f"  {name}: unloaded ({ms} ms)"),
+                target=args.unload_model,
+            )
+            return 0
+        except SpeechError as exc:
+            print(f"Unload failed: {exc}", file=sys.stderr)
+            return 1
         finally:
             close_logging()
     if args.warmup:

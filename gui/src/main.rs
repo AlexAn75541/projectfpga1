@@ -9,8 +9,9 @@ mod ui {
 }
 
 use cli::{
-    Backend, CliError, CliEvent, Direction, LemonadeStartup, LiveSession, OneShotKind, PortEntry,
-    PortMode, SessionConfig, StateSnapshot, TtsEngine, find_project_root, run_one_shot,
+    Backend, CliError, CliEvent, Direction, LemonadeStartup, LiveSession, ModelTarget, OneShotKind,
+    PortEntry, PortMode, SessionConfig, StateSnapshot, TtsEngine, find_project_root,
+    refresh_model_status, run_one_shot,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -325,11 +326,46 @@ fn update_ports_ui(win: &MainWindow, state: &mut AppState, list: Vec<PortEntry>)
     state.ports = list;
 }
 
-fn handle_event(win: &MainWindow, state: &mut AppState, event: CliEvent) {
+fn trigger_model_status(
+    win: &MainWindow,
+    state: &Rc<RefCell<AppState>>,
+    tx: &std::sync::mpsc::Sender<CliEvent>,
+) {
+    let Some(root) = state.borrow().root.clone() else {
+        return;
+    };
+    let cfg = read_config(win);
+    let tx_c = tx.clone();
+    refresh_model_status(root, cfg, move |event| {
+        if tx_c.send(event).is_ok() {
+            dispatch_event_loop();
+        }
+    });
+}
+
+fn handle_event(
+    win: &MainWindow,
+    state: &mut AppState,
+    event: CliEvent,
+) -> bool {
     match event {
         CliEvent::Ports(list) => {
             update_ports_ui(win, state, list);
             win.set_log_text(state.logs_joined());
+            false
+        }
+        CliEvent::ModelStatus(info) => {
+            win.set_stt_loaded(info.stt_loaded);
+            win.set_tr_loaded(info.translation_loaded);
+            let text = if info.available {
+                let stt = if info.stt_loaded { "Loaded" } else { "Unloaded" };
+                let tr = if info.translation_loaded { "Loaded" } else { "Unloaded" };
+                format!("STT: {stt} · TR: {tr}")
+            } else {
+                "Lemonade offline / unavailable".to_string()
+            };
+            win.set_model_status_text(SharedString::from(text));
+            false
         }
         CliEvent::OneShotDone {
             kind,
@@ -348,13 +384,16 @@ fn handle_event(win: &MainWindow, state: &mut AppState, event: CliEvent) {
                 state.push_log(line.to_string());
             }
             win.set_log_text(state.logs_joined());
+            !matches!(kind, OneShotKind::Ports)
         }
         CliEvent::Snapshot(snap) => {
             apply_snapshot(win, state, &snap);
+            false
         }
         CliEvent::Log(line) => {
             state.push_log(line);
             win.set_log_text(state.logs_joined());
+            false
         }
         CliEvent::SessionExited(code) => {
             state.session = None;
@@ -364,6 +403,7 @@ fn handle_event(win: &MainWindow, state: &mut AppState, event: CliEvent) {
             win.set_status_tone(0);
             state.push_log(format!("CLI session exited (code: {code:?})."));
             win.set_log_text(state.logs_joined());
+            true
         }
     }
 }
@@ -485,6 +525,63 @@ fn toggle_session(
     }
 }
 
+fn wire_model_callbacks(
+    win: &MainWindow,
+    state: &Rc<RefCell<AppState>>,
+    tx: &std::sync::mpsc::Sender<CliEvent>,
+) {
+    {
+        let weak = win.as_weak();
+        let st = Rc::clone(state);
+        let tx_c = tx.clone();
+        win.on_load_all_models(move || {
+            if let Some(w) = weak.upgrade() {
+                launch_one_shot(&w, &st, &tx_c, OneShotKind::LoadModel(ModelTarget::All));
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = Rc::clone(state);
+        let tx_c = tx.clone();
+        win.on_unload_all_models(move || {
+            if let Some(w) = weak.upgrade() {
+                launch_one_shot(&w, &st, &tx_c, OneShotKind::UnloadModel(ModelTarget::All));
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = Rc::clone(state);
+        let tx_c = tx.clone();
+        win.on_toggle_stt_model(move || {
+            if let Some(w) = weak.upgrade() {
+                let kind = if w.get_stt_loaded() {
+                    OneShotKind::UnloadModel(ModelTarget::Stt)
+                } else {
+                    OneShotKind::LoadModel(ModelTarget::Stt)
+                };
+                launch_one_shot(&w, &st, &tx_c, kind);
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = Rc::clone(state);
+        let tx_c = tx.clone();
+        win.on_toggle_tr_model(move || {
+            if let Some(w) = weak.upgrade() {
+                let kind = if w.get_tr_loaded() {
+                    OneShotKind::UnloadModel(ModelTarget::Translation)
+                } else {
+                    OneShotKind::LoadModel(ModelTarget::Translation)
+                };
+                launch_one_shot(&w, &st, &tx_c, kind);
+            }
+        });
+    }
+}
+
 fn wire_callbacks(
     win: &MainWindow,
     state: &Rc<RefCell<AppState>>,
@@ -521,6 +618,7 @@ fn wire_callbacks(
             }
         });
     }
+    wire_model_callbacks(win, state, tx);
     {
         let weak = win.as_weak();
         let st = Rc::clone(state);
@@ -578,13 +676,20 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui_drain: Rc<dyn Fn()> = {
         let weak = win.as_weak();
         let state_rc = Rc::clone(&state);
+        let tx_refresh = tx.clone();
         Rc::new(move || {
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            let mut st = state_rc.borrow_mut();
-            while let Ok(event) = rx.try_recv() {
-                handle_event(&w, &mut st, event);
+            let mut need_status = false;
+            {
+                let mut st = state_rc.borrow_mut();
+                while let Ok(event) = rx.try_recv() {
+                    need_status |= handle_event(&w, &mut st, event);
+                }
+            }
+            if need_status {
+                trigger_model_status(&w, &state_rc, &tx_refresh);
             }
         })
     };
@@ -592,8 +697,9 @@ fn main() -> Result<(), slint::PlatformError> {
         *slot.borrow_mut() = Some(ui_drain);
     });
 
-    // Initial port discovery on startup
+    // Initial port discovery and Lemonade model status check on startup
     launch_one_shot(&win, &state, &tx, OneShotKind::Ports);
+    trigger_model_status(&win, &state, &tx);
     wire_callbacks(&win, &state, &tx);
 
     let result = win.run();

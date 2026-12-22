@@ -13,10 +13,10 @@ Speech pipeline supporting local **AMD Lemonade / FLM** (`whisper-v3-turbo-FLM` 
 | `pcm_as_wav` / `wave_to_pcm` | 16 kHz mono PCM16 conversion (fast-path zero-copy when already 16 kHz mono) |
 | `format_screen_text` | Formats `IN: <input> \| OUT: <output>` (ASCII-transliterated, fairly truncated ≤ 192 B; `output` mode returns translation only) |
 | `Budget` | Shared monotonic deadline + `threading.Event` cancellation guard |
-| `Lemonade` | Loopback-only (`127.0.0.1:13305`) HTTP adapter with cached readiness, `load_options()` (`auto`/`asis`/`custom`), bidirectional `vi-en`/`en-vi` translation, and pinned `load_model()` |
+| `Lemonade` | Loopback-only (`127.0.0.1:13305`) HTTP adapter with cached readiness, `load_options()` (`auto`/`asis`/`custom`), bidirectional `vi-en`/`en-vi` translation, `load_model()`, `unload_model()`, and `loaded_models()` |
 | `_SapiWorker` / `sapi_wave` | Persistent `powershell.exe` + `System.Speech` worker outputting 16 kHz mono PCM16 directly to memory |
 | `Google` | Opt-in REST STT / Translate v2 / TTS using `GOOGLE_CLOUD_ACCESS_TOKEN` |
-| `Pipeline` | Orchestrates `warmup()`, `preload(pin=True)`, `run()` (publishes `stt_ms`, `translation_ms`, `tts_ms`, `pipeline_ms`), and `close()` |
+| `Pipeline` | Orchestrates `warmup()`, `preload(target=...)`, `unload(target=...)`, `model_status()`, `run()` (publishes `stt_ms`, `translation_ms`, `tts_ms`, `pipeline_ms`), and `close()` |
 
 ## How It Works
 
