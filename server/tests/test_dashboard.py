@@ -19,7 +19,10 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.json()["timings_ms"], {"stt_ms": 12})
             self.assertEqual(response.headers["cache-control"], "no-store")
             self.assertNotIn(payload, (await client.get("/")).text)
-            self.assertIn("el.textContent = value", (await client.get("/dashboard.js")).text)
+            js = (await client.get("/dashboard.js")).text
+            self.assertIn("el.textContent = value", js)
+            self.assertIn("pipeline_ms", js)
+            self.assertIn("names[key] || key", js)
             self.assertEqual((await client.post("/api/state")).status_code, 405)
             self.assertEqual((await client.get("/docs")).status_code, 404)
             self.assertEqual((await client.get("/api/state", headers={"host": "outside.example"})).status_code, 400)

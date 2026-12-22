@@ -1,6 +1,6 @@
 # VoiceBridge completion checklist
 
-Use [AGENTS.md](AGENTS.md) for the current handoff. Check an item only after its verification passes. Keep live-hardware results separate from simulation and compilation.
+Use [../AGENTS.md](../AGENTS.md) for the current handoff. Check an item only after its verification passes. Keep live-hardware results separate from simulation and compilation.
 
 ## FPGA, host, and documentation
 
@@ -8,7 +8,10 @@ Use [AGENTS.md](AGENTS.md) for the current handoff. Check an item only after its
 - [x] Pass standalone native XSim audio and LCD benches and Windows Python protocol tests.
 - [x] Implement integrated Basys 3 recording, bounded UART turns, PTT/Auto-VAD, playback, LCD, and both pin profiles.
 - [x] Implement the Windows launcher, FLM Whisper, labeled placeholder, local TTS, opt-in FLM translation and Google, and local dashboard.
-- [x] Validate Windows launcher diagnostics and 21 host tests without opening the board port or using cloud credentials.
+- [x] Validate Windows launcher diagnostics and 23 host tests without opening the board port or using cloud credentials.
+- [x] Optimize host speech latency (`hy-mt3-flash-1.8b-FLM` avg 321 ms + persistent 16 kHz SAPI 11–13 ms + `--warmup` + `pipeline_ms`); warm synthetic host pipeline: **1.36–1.40 s** (down from 4.32 s).
+- [x] Build & test native Windows Rust desktop GUI (`gui/`, launcher `gui.cmd`, zero HTML/WebView).
+- [x] Reorganize documentation into `docs/`, archive verified lab demo read-only in `reference/demo_vivado/`, clean workspace/build residues, and add Vivado GUI guide + project structure to `README.md`.
 - [x] Pass all four RTL benches with Windows XSim and local Linux Icarus.
 - [x] Generate JC bitstream and confirm worst setup +0.613 ns, worst hold +0.044 ns, and zero DRC errors at bitgen.
 - [x] Generate legacy-JA bitstream and confirm worst setup +1.112 ns, worst hold +0.046 ns, and zero DRC errors at bitgen.

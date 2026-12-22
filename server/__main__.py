@@ -76,7 +76,9 @@ def main(argv=None):
     modes = parser.add_argument_group("Commands (choose one)")
     modes.add_argument("--start", action="store_true", help="Run the serial host and loopback dashboard")
     modes.add_argument("--cli", action="store_true", help="Run in the terminal without the dashboard (prints turn text)")
+    parser.add_argument("--watch-stdin", action="store_true", help="Stop cleanly when stdin closes (for GUI wrappers)")
     modes.add_argument("--doctor", action="store_true", help="Check dependencies, serial enumeration, and model readiness without inference")
+    modes.add_argument("--warmup", action="store_true", help="Preload downloaded local Lemonade models and warm SAPI without opening serial")
     modes.add_argument("--ports", action="store_true", help="List serial ports without opening them")
     parser.add_argument("command", nargs="?", choices=("ports",), help="Alias for --ports")
     parser.add_argument("--port", help="Override the serial device (default COM5)")
@@ -86,8 +88,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     args.ports |= args.command == "ports"
     # --start --cli is accepted as an explicit dashboard-off override.
-    if sum((args.start or args.cli, args.doctor, args.ports)) > 1:
-        parser.error("Choose --start/--cli, --doctor, or --ports")
+    if sum((args.start or args.cli, args.doctor, args.warmup, args.ports)) > 1:
+        parser.error("Choose --start/--cli, --doctor, --warmup, or --ports")
     if args.ports:
         found = ports()
         for p in found:
@@ -95,7 +97,7 @@ def main(argv=None):
         if not found:
             print("No serial ports found.")
         return 0
-    if not (args.start or args.cli or args.doctor):
+    if not (args.start or args.cli or args.doctor or args.warmup):
         parser.print_help()
         return 0
 
@@ -106,6 +108,20 @@ def main(argv=None):
         parser.error(str(exc))
     if args.doctor:
         return 0 if doctor(config, pipeline) else 1
+    if args.warmup:
+        if pipeline.mode != "local":
+            print(f"Warmup skipped: backend is {pipeline.mode} (local only).")
+            return 0
+        print(f"Preloading local models for: {pipeline.label}")
+        try:
+            pipeline.preload(Budget(time.monotonic() + 180, threading.Event()),
+                             report=lambda name, ms: print(f"  {name}: ready ({ms} ms)"))
+            return 0
+        except SpeechError as exc:
+            print(f"Warmup failed: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            pipeline.close()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.backend == "google":
@@ -125,6 +141,16 @@ def main(argv=None):
         pipeline.warmup()
     except SpeechError as exc:
         logging.warning("SAPI warmup failed: %s", exc)
+    if args.cli and args.watch_stdin:
+        def watch_parent():
+            try:
+                while sys.stdin.buffer.read(1):
+                    pass
+            except OSError:
+                pass
+            stop.set()
+
+        threading.Thread(target=watch_parent, name="voicebridge-stdin-watch", daemon=True).start()
     worker.start()
     try:
         if args.cli:

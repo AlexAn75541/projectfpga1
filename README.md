@@ -1,116 +1,203 @@
 # VoiceBridge Round 1
 
-Vietnamese speech input and English speech/text output using a Digilent Basys 3 and a Windows 11 host. The default bring-up profile uses AMD Lemonade/FLM for Vietnamese recognition and a labeled source echo. Enable the local FLM translator below for Vietnamese → English; the source echo is not a translation. See [AGENTS.md](AGENTS.md) for verified status and remaining work, and [EXPECTED_BEHAVIOR.md](EXPECTED_BEHAVIOR.md) for full FPGA/host behavior and staged hardware verification steps.
+Vietnamese speech input and English speech/text output using a **Digilent Basys 3** (`xc7a35tcpg236-1`, 100 MHz) and a **Windows 11** host.
 
 ```text
- INMP441 ── I²S ──► Basys 3 ── 921600 USB UART ──► Windows 11
-                    PTT / VAD    framed 16 kHz PCM    vi-VN STT
-                                                      vi → en translation
- LCD1602 ◄── I²C ── Basys 3 ◄── UART PCM + text ──── en-US TTS
+ INMP441 ── I²S ──► Basys 3 ── 921600 USB UART ──► Windows 11 host (CLI / Rust GUI)
+                    PTT / VAD    framed 16 kHz PCM    whisper-v3-turbo-FLM (vi-VN STT)
+                                                      hy-mt3-flash-1.8b-FLM (vi → en)
+ LCD1602 ◄── I²C ── Basys 3 ◄── UART PCM + text ──── persistent 16 kHz SAPI (en-US TTS)
  MAX98357 ◄─ I²S ──┘
      └── 8 Ω speaker
 ```
 
-The FTDI link uses 8N1: raw audio alone consumes 320 kbit/s on the wire, so 115200 baud is insufficient. Capture streams while the user speaks rather than transferring the whole recording after release. Playback uses bounded prefill and acknowledgement of validated audio. See the [wire protocol](docs/protocol.md) for golden frames and turn semantics. The Windows host neither records from nor plays through a Windows audio device.
+The FTDI link uses 8N1: raw audio alone consumes 320 kbit/s on the wire, so 115200 baud is insufficient. Capture streams while the user speaks, and playback uses bounded prefill with stop-and-wait acknowledgements of validated audio. The Windows host **never** records from or plays through a PC microphone or speaker.
 
-## Vivado on Windows
+---
 
-Install Vivado with Artix-7 support. The target is `xc7a35tcpg236-1` and the board clock is 100 MHz. Run from the project directory in Windows PowerShell:
+## Project Structure
 
-```powershell
-# If Vivado is not on PATH and is installed outside the known location:
-# $env:VIVADO_BIN = 'C:\AMDDesignTools\2025.2\Vivado\bin'
-.\scripts\sim.ps1
-.\scripts\build.ps1 -Stage synth -Wiring jc
-.\scripts\build.ps1 -Stage bitstream -Wiring jc
+```text
+project_voicebridge_1/
+├── README.md                    # Overview, structure, Vivado GUI & host quickstart
+├── AGENTS.md                    # Project rules, current state, and next steps
+├── program.cmd                  # Main Windows CLI launcher (--ports/--doctor/--warmup/--cli/--start)
+├── gui.cmd                      # Native Windows Rust desktop GUI launcher (no HTML/WebView)
+├── docs/                        # Crucial documentation & specifications
+│   ├── CHALLENGE_SUMMARY.md     # Official Round 1 rules, scoring rubric & kit summary
+│   ├── EXPECTED_BEHAVIOR.md     # Full FPGA/host behavior, LEDs & Stages A–F test checklist
+│   ├── HANDOFF.md               # Native Windows handoff & verification evidence
+│   ├── TODO.md                  # Completion checklist
+│   ├── WIRING_GUIDE.md          # Visual 2×6 Pmod maps, Mermaid diagram & pin tables
+│   └── protocol.md              # Locked UART frame format, commands & golden frames
+├── fpga/                        # Active VoiceBridge RTL, constraints & testbenches
+│   ├── top.sv                   # Top-level integration (LEDs, LCD, session, audio, UART)
+│   ├── vb_session.sv            # PTT/Auto-VAD, session FSM, timeouts & fault codes
+│   ├── vb_audio.sv              # Shared fractional I²S clocks (16 kHz mono)
+│   ├── vb_uart.sv               # 921600 8N1 UART TX/RX
+│   ├── vb_frame.sv              # CRC-16/CCITT-FALSE framed TX/RX
+│   ├── vb_fifo.sv               # Block-RAM capture & playback FIFOs
+│   ├── i2c_lcd.v                # Open-drain PCF8574 (0x27) HD44780 LCD driver
+│   ├── basys3.xdc               # Default pinout: MAX98357 on Pmod JC1–JC4 (jc)
+│   ├── basys3_legacy_ja.xdc     # Alternate pinout: MAX98357 on Pmod JA7–JA10 (legacy-ja)
+│   └── tb/                      # 4 RTL testbenches (tb_audio, tb_i2c_lcd, tb_transport, tb_vad)
+├── gui/                         # Native Windows Rust desktop GUI (eframe/egui + glow)
+│   ├── Cargo.toml               # Zero HTML / browser / WebView dependencies
+│   ├── README.md                # Rust GUI build, test & usage guide
+│   └── src/
+│       ├── main.rs              # Native control panel UI (Unicode Vietnamese + timings)
+│       └── cli.rs               # Spawns/manages server CLI via --cli --watch-stdin
+├── server/                      # Python 3.14 Windows serial & local speech host
+│   ├── __main__.py              # CLI (--ports, --doctor, --warmup, --cli, --start)
+│   ├── bridge.py                # Single-owner serial worker & turn state machine
+│   ├── config.py                # Config loader & validation (default: hy-mt3-flash-1.8b-FLM)
+│   ├── dashboard.py             # Optional loopback-only FastAPI view (--start)
+│   ├── protocol.py              # CRC-16 framing & parser
+│   ├── speech.py                # Lemonade FLM + persistent 16 kHz SAPI + opt-in Google
+│   ├── requirements.txt         # Python dependencies
+│   ├── .env.example             # Optional config overrides (never put secrets here)
+│   ├── README.md                # Host configuration & recovery details
+│   └── tests/                   # 23 unit tests (protocol, bridge, speech, dashboard)
+├── scripts/                     # Build, simulation & optional JTAG helpers
+│   ├── build.ps1 / build.tcl    # Recreate Vivado project & build jc/legacy-ja bitstreams
+│   ├── sim.ps1 / sim.sh         # Run all 4 RTL benches (XSim / Icarus)
+│   ├── program.ps1              # Read-only JTAG list (-ListOnly) or explicit -Wiring program
+│   └── vivado-tools.ps1         # Vivado 2025.2 binary locator
+├── reference/
+│   └── demo_vivado/             # Read-only copy of hardware-verified lab demo (NOT compiled)
+│       ├── README.md            # Key facts inferred & cross-checked against fpga/
+│       ├── rtl/                 # basys3_mic_top.v, i2s_master.v, basys3_mic.xdc, etc.
+│       ├── tb/                  # Original demo testbenches
+│       └── python/              # Original song_cong.py / ghi_am_mp3.py / phat_mp3.py
+├── .github/workflows/           # Hosted CI (Windows Python + Ubuntu Icarus; manual Vivado)
+└── build/                       # Local generated Vivado projects, reports & .bit (gitignored)
+    ├── vivado-jc/               # Default JC project/ & voicebridge-jc.bit
+    ├── vivado-legacy-ja/        # Alternate legacy-JA project/ & voicebridge-legacy-ja.bit
+    └── xsim/                    # Latest XSim simulation logs
 ```
 
-The default `jc` profile puts the amplifier on JC. Use `-Wiring legacy-ja` only with the legacy amp on JA's lower row. Do not use the original empty `.xpr`: the script creates `build/vivado-jc/project/project_voicebridge_1.xpr` from the tracked source. It also saves the routed timing and DRC reports, and writes `build/vivado-jc/voicebridge-jc.bit` if implementation and bitstream generation succeed. Check the reports, confirm the physical pin profile and power, then program the board through Vivado Hardware Manager. The build scripts never program the board.
+> **Note:** `project_voicebridge_1.xpr` at the repo root is an **empty legacy placeholder** targeting the wrong project state — keep it untouched and **do not open it**.
 
-## Wiring
+## Documentation Index
 
-See [WIRING_GUIDE.md](WIRING_GUIDE.md) for visual 2×6 Pmod header maps, system/power Mermaid diagram, and the pre-power safety checklist.
+| Document | Purpose |
+|---|---|
+| [docs/WIRING_GUIDE.md](docs/WIRING_GUIDE.md) | Visual 2×6 Pmod diagrams, Mermaid power diagram & pin tables |
+| [docs/EXPECTED_BEHAVIOR.md](docs/EXPECTED_BEHAVIOR.md) | Full FPGA/host behavior, LED truth table & Stages A–F checklist |
+| [docs/HANDOFF.md](docs/HANDOFF.md) | Verified Windows status & bring-up notes |
+| [docs/CHALLENGE_SUMMARY.md](docs/CHALLENGE_SUMMARY.md) | Official Round 1 rules, scoring rubric & kit summary |
+| [docs/protocol.md](docs/protocol.md) | Locked UART wire contract & golden frames |
+| [docs/TODO.md](docs/TODO.md) | Completion checklist |
+| [gui/README.md](gui/README.md) | Native Rust desktop GUI (no HTML/WebView) |
+| [server/README.md](server/README.md) | Python host CLI configuration & troubleshooting |
+| [reference/demo_vivado/README.md](reference/demo_vivado/README.md) | Hardware facts inferred from the verified lab demo |
 
-| Signal | Basys 3 header | FPGA pin | Direction at FPGA |
-|---|---|---|---|
-| INMP441 SCK | JA1 | J1 | Output |
-| INMP441 WS | JA2 | L2 | Output |
-| INMP441 SD | JA3 | J2 | Input |
-| INMP441 L/R (low selects left) | JA4 | G2 | Output; alternatively tie mic L/R low and leave JA4 unconnected |
-| INMP441 GND / VDD | JA5 / JA6 | — | Ground / 3.3 V power |
-| LCD SCL | JB1 | A14 | Open-drain |
-| LCD SDA | JB2 | A16 | Open-drain |
-| LCD GND / VCC | JB5 / JB6 | — | Ground / 3.3 V power |
-| MAX98357 GND / VIN | JC5 (legacy JA11) / external 5 V | — | Common ground / external power; leave Pmod 3.3 V unconnected to VIN |
-| MAX98357 BCLK | JC1 (legacy JA7) | K17 (legacy H1) | Output |
-| MAX98357 LRC | JC2 (legacy JA8) | M18 (legacy K2) | Output |
-| MAX98357 DIN | JC3 (legacy JA9) | N17 (legacy H2) | Output |
-| MAX98357 SD/EN | JC4 (legacy JA10) | P18 (legacy G3) | Output; do not connect to an amp module that pulls this signal to 5 V |
-| Push-to-talk | BTNC | U18 | Active-high input |
-| Reset | BTNU | T18 | Active-high input |
-| Auto-VAD | SW0 | V17 | High = Auto, low = PTT |
-| On-board 100 MHz | — | W5 | Input |
-| On-board USB-UART | USB cable | A18 TX, B18 RX | 921600 baud, 8N1 |
-| Status LEDs LD0–LD4 | On board | U16, E19, U19, V19, W18 | Recording/draining, processing, playing, fault, idle |
+---
 
-The LCD uses the common PCF8574 map (`RS`, `RW`, `E`, backlight on P0–P3; D4–D7 on P4–P7). Address and module details must match `fpga/i2c_lcd.v`. Long lines page across both rows.
+## Vivado GUI Guide
 
-- Verify the physical header orientation before applying power. The INMP441 is a 3.3 V device. Have a common ground between the Basys 3 and every peripheral.
-- Put the LCD1602 backpack on JB. JB1 (`A14`) is SCL; JB2 (`A16`) is SDA. The backpack and its I²C pull-ups must be at **3.3 V**, not 5 V. A weak internal pull-up is not a substitute for appropriate external bus pull-ups. If the module needs 5 V logic, it cannot be wired directly.
-- Power the MAX98357 from the external 5 V supply and bond its ground to the Basys 3 ground. Connect the 8 Ω speaker between the amp's two speaker outputs, not between an output and ground. Do not feed 5 V into a Pmod signal or power pin.
+All FPGA tasks (**simulation, synthesis, implementation, bitstream generation, timing/DRC inspection, and programming**) can be done interactively in **Vivado 2025.2 GUI**. The host speech pipeline is run separately via **CLI (`program.cmd`)** or the **Native Windows Rust GUI (`gui.cmd`)**.
 
-## Windows host setup
+### Option 1 — Open the pre-generated Vivado project (recommended)
 
-Use Windows Python 3.14 and the AMD Lemonade Server Windows installation. Start Lemonade on loopback and provision the FLM Whisper model once. Model downloads are explicit setup steps; the serial host does not download models automatically.
+In Vivado GUI, click **File → Project → Open** and choose the project matching your **physical MAX98357A header**:
+
+| Wiring profile | Open this `.xpr` in Vivado GUI | Bitstream output |
+|---|---|---|
+| **Default `jc`** (amp on **JC1–JC4**) | `build\vivado-jc\project\project_voicebridge_1.xpr` | `build\vivado-jc\voicebridge-jc.bit` |
+| **Alternate `legacy-ja`** (amp on **JA7–JA10**, matches [verified lab demo](reference/demo_vivado/README.md)) | `build\vivado-legacy-ja\project\project_voicebridge_1.xpr` | `build\vivado-legacy-ja\voicebridge-legacy-ja.bit` |
+
+> **Do NOT open** `project_voicebridge_1\project_voicebridge_1.xpr` at the repo root — it is empty. Always pick the `.xpr` inside `build\vivado-jc\project\` or `build\vivado-legacy-ja\project\`.
+
+### Option 2 — Create a Vivado project from scratch in GUI (fresh clone)
+
+If `build\` does not exist yet on a new machine:
+
+1. **Create Project → RTL Project** (uncheck "Specify sources at this time", or add below).
+2. **Part:** `xc7a35tcpg236-1` (Digilent Basys 3).
+3. **Add Sources → Design Sources:** add all 7 files from `fpga/`:
+   - `fpga/top.sv`, `fpga/vb_session.sv`, `fpga/vb_audio.sv`, `fpga/vb_uart.sv`, `fpga/vb_frame.sv`, `fpga/vb_fifo.sv`, `fpga/i2c_lcd.v`
+   - Right-click **`top`** → **Set as Top**.
+4. **Add Sources → Constraints:** add **only one** XDC file matching your wiring:
+   - `fpga/basys3.xdc` (MAX98357A on **JC1–JC4**), **OR**
+   - `fpga/basys3_legacy_ja.xdc` (MAX98357A on **JA7–JA10**).
+5. **Add Sources → Simulation Sources:** add all 4 testbenches from `fpga/tb/`:
+   - `tb_audio.sv`, `tb_i2c_lcd.sv`, `tb_transport.sv`, `tb_vad.sv`.
+
+### Running tasks inside Vivado GUI (Flow Navigator)
+
+1. **Simulate:** Under **Simulation → Run Simulation → Run Behavioral Simulation** (right-click a `tb_*` module → *Set as Top* first to run each bench).
+2. **Synthesize:** Click **Run Synthesis**.
+3. **Implement:** Click **Run Implementation** (place & route).
+4. **Generate Bitstream:** Click **Generate Bitstream**.
+5. **Inspect Reports:** Open **Implemented Design** → check **Report Timing Summary** (confirm positive WNS/WHS), **Report DRC** (zero errors), and **Report Utilization**.
+6. **Program Basys 3:**
+   - **Open Hardware Manager → Open Target → Auto Connect** (detects `xc7a35t_0`).
+   - Click **Program Device**, pick `build\vivado-jc\voicebridge-jc.bit` (or `voicebridge-legacy-ja.bit` if wired to lower JA), leave Probes blank, click **Program**.
+   - **Close Target** when finished so the USB port is free for the host CLI/GUI.
+
+*(If you also want to rebuild from scratch via script, `.\scripts\sim.ps1` and `.\scripts\build.ps1 -Stage bitstream -Wiring jc` generate the exact same projects under `build\`.)*
+
+---
+
+## Wiring Summary
+
+See **[docs/WIRING_GUIDE.md](docs/WIRING_GUIDE.md)** for full visual 2×6 Pmod diagrams, Mermaid system/power diagram, and pre-power safety checks.
+
+- **INMP441 mic (3.3 V):** `JA1` SCK (`J1`), `JA2` WS (`L2`), `JA3` SD (`J2`, pulldown), `JA4` L/R (`G2`, low), `JA5` GND, `JA6` 3.3 V.
+- **LCD1602 I²C (3.3 V, PCF8574 `0x27`):** `JB1` SCL (`A14`, open-drain + 3.3 V pull-up), `JB2` SDA (`A16`, open-drain + 3.3 V pull-up), `JB5` GND, `JB6` 3.3 V.
+- **MAX98357A amp + 8 Ω speaker:** external **5 V** to `VIN` + common GND (`JC5` or `JA11`), speaker across `+`/`-` (never to GND). **Default `jc`:** `JC1–JC4` (`K17/M18/N17/P18`). **Alternate `legacy-ja`:** `JA7–JA10` (`H1/K2/H2/G3`). Do **not** wire `SD/EN` to FPGA if pulled up to 5 V.
+- **On-board controls:** `BTNU` (`T18`) reset · `BTNC` (`U18`) push-to-talk · `SW0` (`V17`) `0`=PTT / `1`=Auto-VAD · `LD0–LD4` recording / processing / playing / fault / idle.
+
+---
+
+## Windows Host Quickstart (CLI or Native Rust GUI)
+
+### 1. One-time Python & Lemonade setup
 
 ```powershell
 py -3.14 -m venv server\.venv
 .\server\.venv\Scripts\python.exe -m pip install -r server\requirements.txt
-Copy-Item server\.env.example server\.env # optional; edit only for overrides
 lemonade --no-discovery pull whisper-v3-turbo-FLM
-lemonade --no-discovery load whisper-v3-turbo-FLM
-.\program --ports
-.\program --doctor
-.\program --start
+lemonade --no-discovery pull hy-mt3-flash-1.8b-FLM
 ```
 
-Use `--port COM7` if Windows assigns a different port. For reliable 921600-baud playback, set the FTDI port’s **Latency Timer** to **2 ms** in Device Manager → Ports → USB Serial Port → Properties → Port Settings → Advanced, if exposed by the VCP driver. Reopen the port after changing it. A default 16 ms receive timer can delay each ACK longer than the link's stop-and-wait playback budget for long replies. `--cli` runs without the dashboard. `--doctor` only inspects Windows port enumeration and local service/model readiness: it neither opens the port nor transcribes. `--backend mock` uses synthetic silence and must never be used for scoring. `--start` serves the read-only dashboard at `http://127.0.0.1:8765/`; keep it on loopback. The dashboard preserves diacritics; the board receives printable ASCII only.
+For reliable 921600-baud playback on long replies, set the FTDI port's **Latency Timer** to **2 ms** in Device Manager → Ports → USB Serial Port → Properties → Port Settings → Advanced.
 
-### Enable Vietnamese → English locally
-
-The initial placeholder speaks and displays the source (the LCD labels it `UNTRANSLATED`). For actual translation on the Windows test host, select the installed FLM chat model:
+### 2. Run via CLI (`program.cmd`)
 
 ```powershell
-# Run the pull command only if --doctor reports the model is not downloaded.
-# lemonade --no-discovery pull nemotron3.5-bolt-e4b-FLM
+.\program.cmd --ports
+
+# Enable fast local Vietnamese -> English translation (hy-mt3-flash-1.8b-FLM):
 $env:VOICEBRIDGE_TRANSLATION = 'lemonade'
-$env:VOICEBRIDGE_TRANSLATION_MODEL = 'nemotron3.5-bolt-e4b-FLM'
-$env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop' # or another installed English voice
-.\program --doctor
-.\program --start
+$env:VOICEBRIDGE_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
+$env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
+
+.\program.cmd --doctor   # Read-only check (no serial open, no inference)
+.\program.cmd --warmup   # Preload downloaded FLM models + warm persistent 16 kHz SAPI
+.\program.cmd --cli      # Terminal JSON-line mode (no web server)
 ```
 
-Local calls never leave loopback. For a demo, make sure both FLM models are resident if supported and do a warm-up turn; cold start and backend contention can add seconds. A working model is not a latency guarantee. Windows SAPI runs in a persistent background worker outputting 16 kHz mono PCM directly to memory (never to a PC speaker), and `--doctor` reports which Lemonade models are currently loaded. Optional local TTS: provision `kokoro-v1` and set `VOICEBRIDGE_TTS=kokoro`. See [server/README.md](server/README.md) for configuration and recovery details.
+*(Note: `--start` launches the optional loopback-only web status page at `http://127.0.0.1:8765/`; use `--cli` or the native Rust GUI below for a zero-HTML workflow.)*
 
-Google Cloud is **opt-in**, never a silent fallback. With a billing-enabled project and the Speech-to-Text, Cloud Translation, and Text-to-Speech APIs enabled, supply a short-lived OAuth token via `GOOGLE_CLOUD_ACCESS_TOKEN` in the Windows process environment and, when required, set `GOOGLE_CLOUD_QUOTA_PROJECT`. Then run `.\program --start --backend google`. This mode sends audio and text outside the machine; only use it with the speakers’ permission. Do not write credentials into the repository or put them on the FPGA. Confirm with the judges before substituting the local stack for a Google requirement in the challenge brief.
+### 3. Run via Native Windows Rust GUI (`gui.cmd` — zero HTML/WebView)
 
-## Module map
+```powershell
+.\gui.cmd
+```
 
-| File | Responsibility |
-|---|---|
-| `fpga/top.sv`, `fpga/vb_session.sv` | Pin integration, fixed-duration/auto recording, capture drain, reply, playback, timeout recovery, and LED status. |
-| `fpga/vb_audio.sv` | Shared fractional I²S clocks at 16 kHz frame rate, left-slot mic input, mono playback into both amp slots. |
-| `fpga/vb_uart.sv`, `fpga/vb_frame.sv` | UART byte transceivers; request/response serialization, length checking, and CRC. |
-| `fpga/vb_fifo.sv` | PCM buffering; capture and playback proceed at independent UART/I²S rates. |
-| `fpga/i2c_lcd.v` | Open-drain PCF8574 bus, HD44780 startup, bounded bus recovery, 16×2 pages. Default I²C address: `0x27`. |
-| `server/__main__.py`, `program.cmd` | Windows CLI, serial/model diagnostics, and dashboard setup. |
-| `server/bridge.py`, `server/protocol.py` | Single-owner serial runtime, frame decoding, turn timeouts, and playback flow control. |
-| `server/speech.py`, `server/dashboard.py` | Local/opt-in cloud speech pipeline; localhost status and latency. |
+See [gui/README.md](gui/README.md) for build/test instructions (`cargo test` / `cargo build --release`). The GUI manages `--ports`, `--doctor`, `--warmup`, and live `--cli --watch-stdin` sessions directly with full Vietnamese Unicode rendering and color-coded stage timings.
 
-## Demo verification
+### Measured warm host latency (local FLM NPU, synthetic in-memory benchmark)
 
-Check capture, English playback, LCD, PTT and VAD separately first. In PTT mode, hold BTNC while speaking and release it when finished. Auto-VAD uses DC rejection and a smoothed amplitude threshold, a short pre-roll, and about 200 ms of silence hangover; audio sent to STT remains unfiltered PCM. The FPGA caps recording at 15 seconds. Use PTT in a noisy room. For a latency run, pre-load the model(s), speak five fresh Vietnamese sentences, and time from physical end-of-speech to audible onset for each. Record correctness and the five latency results. Host stage timings and FPGA `PLAY_STARTED` help diagnose latency but do not include PTT release or VAD hangover before `REC_END`, and cannot verify audible onset. Simulation and successful routing are not substitutes for the physical test. With the persistent 16 kHz SAPI worker and readiness caching, warm synthetic host runs took 2.71–3.47 s (1.32–2.02 s STT, 1.36–1.44 s translation, 0.015–0.025 s TTS; down from 4.32 s with ~1.07 s TTS before optimization). If live latency exceeds the 3 s target, consider pulling a smaller local FLM translation model (e.g., `hy-mt3-flash-1.8b-FLM`) or overlapping STT with capture. The 3 s target and live accuracy are not yet verified.
+| Translation model | Cold load | Avg VI→EN (8 sentences) | Warm E2E host pipeline (`STT + TR + TTS`) |
+|---|---:|---:|---:|
+| **`hy-mt3-flash-1.8b-FLM` (default)** | **8.2 s** | **321 ms** | **1.36–1.40 s** (`1.04 s` STT + `0.30–0.35 s` TR + `11–13 ms` TTS) |
+| `nemotron3.5-bolt-e4b-FLM` (fallback) | 26.5 s | 1,347 ms | 2.71–3.47 s (`1.32–2.02 s` STT + `1.36–1.44 s` TR + `15–25 ms` TTS) |
 
-## CI
+These are synthetic host timings, not physical acoustic scores. Measure five fresh Vietnamese sentences from **physical end-of-speech to audible speaker onset** (≤ 3.0 s target) once the board is available — see [docs/EXPECTED_BEHAVIOR.md](docs/EXPECTED_BEHAVIOR.md) Stage F.
 
-Hosted GitHub Actions run Windows host tests and Ubuntu RTL simulation. The manual Windows Vivado workflow needs an up-to-date dedicated Windows runner with Node 24 action support, the `vivado` label, and a protected `vivado-build` environment. Run trusted `main` only on that runner; do not route pull requests to it or expose local serial hardware, credentials, or model-service state. CI artifacts are reports/bitstreams, not deployment or hardware verification.
+### Optional Google Cloud (`--backend google`)
+
+Google Cloud is **opt-in only**, never an automatic fallback. Supply `GOOGLE_CLOUD_ACCESS_TOKEN` (and optionally `GOOGLE_CLOUD_QUOTA_PROJECT`) in the process environment, never in source or `.env`. See [server/README.md](server/README.md).

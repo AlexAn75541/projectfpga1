@@ -75,8 +75,39 @@ class SpeechTests(unittest.TestCase):
             result = Pipeline(config, "local").run(b"\x01\x02", budget(), lambda **x: updates.append(x))
         self.assertEqual(result, ("UNTRANSLATED: Tiếng Việt", b"\x03\x04"))
         self.assertNotIn({"stage": "translation"}, updates)
+        self.assertTrue(any(u.get("timing", (None,))[0] == "pipeline_ms" for u in updates))
         self.assertEqual([path for method, path in calls if method == "POST"],
                          ["/api/v1/audio/transcriptions", "/api/v1/audio/speech"])
+
+    def test_preload_checks_readiness_and_refuses_missing_model(self):
+        loaded = []
+        downloaded = True
+
+        def handler(req):
+            if req.url.path.endswith("/system-info"):
+                return httpx.Response(200, json={"recipes": {
+                    "flm": {"default_backend": "npu", "backends": {"npu": {"state": "installed"}}}}})
+            if req.method == "GET":
+                return httpx.Response(200, json={"downloaded": downloaded, "recipe": "flm", "labels": ["transcription", "chat"]})
+            if req.url.path.endswith("/load"):
+                body = json.loads(req.content)
+                loaded.append(body["model_name"])
+                return httpx.Response(200, json={"status": "success"})
+            self.fail(f"Unexpected request: {req.method} {req.url.path}")
+
+        cfg = replace(Config(), translation="lemonade", translation_model="demo-local-flm", tts="sapi")
+        pipe = Pipeline(cfg, "local")
+        with self.run_with_transport(handler), patch.object(pipe, "warmup") as warm:
+            pipe.preload(budget())
+            self.assertEqual(loaded, [cfg.stt_model, "demo-local-flm"])
+            warm.assert_called_once()
+
+        loaded.clear()
+        downloaded = False
+        pipe2 = Pipeline(cfg, "local")
+        with self.run_with_transport(handler), self.assertRaises(SpeechError):
+            pipe2.preload(budget())
+        self.assertEqual(loaded, [])
 
     def test_local_flm_translation_sends_only_complete_translation_to_tts(self):
         defaults = Config()

@@ -19,7 +19,7 @@ class Config:
     kokoro_voice: str = ""
     sapi_voice: str = ""
     translation: str = "placeholder"
-    translation_model: str = "nemotron3.5-bolt-e4b-FLM"
+    translation_model: str = "hy-mt3-flash-1.8b-FLM"
     source_language: str = "vi-VN"
     target_language: str = "en-US"
     max_record_seconds: float = 25.0

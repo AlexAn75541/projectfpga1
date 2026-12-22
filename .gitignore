@@ -21,6 +21,7 @@ __pycache__/
 .pi/
 .Xil/
 build/
+gui/target/
 xsim.dir/
 *.xpr
 *.cache/

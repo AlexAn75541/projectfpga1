@@ -191,6 +191,19 @@ class Lemonade:
             raise SpeechError(f"{name}: {status}; see --doctor (no automatic download)")
         self._verified.add(key)
 
+    def load_model(self, budget, name, feature, recipes):
+        self.require_ready(budget, name, feature, recipes)
+        try:
+            raw = request(self.headers, budget, "POST", httpx.URL(self.base + "/load"),
+                          json={"model_name": name})
+        except SpeechError:
+            self._verified.discard((name, feature))
+            raise
+        result = read_json(raw)
+        if isinstance(result, dict) and result.get("status") not in (None, "success", "ok", "loaded", "already_loaded"):
+            raise SpeechError(f"{name}: unexpected load status")
+        return result
+
     def transcribe(self, budget, pcm):
         config = self.config
         self.require_ready(budget, config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"})
@@ -497,10 +510,32 @@ class Pipeline:
         if self.mode == "local" and self.engine.config.tts == "sapi":
             warmup_sapi(self.engine.config.sapi_voice)
 
+    def preload(self, budget, report=None):
+        if self.mode != "local":
+            return
+        config = self.engine.config
+        steps = [(config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"})]
+        if self.local_translation == "lemonade":
+            steps.append((config.translation_model, "chat", {"flm"}))
+        if config.tts == "kokoro":
+            steps.append((config.tts_model, "tts", {"kokoro"}))
+        for name, feature, recipes in steps:
+            started = time.monotonic()
+            self.engine.load_model(budget, name, feature, recipes)
+            if report:
+                report(name, round((time.monotonic() - started) * 1000))
+        if config.tts == "sapi":
+            started = time.monotonic()
+            self.warmup()
+            if report:
+                report("sapi", round((time.monotonic() - started) * 1000))
+
     def close(self):
         close_sapi_worker()
 
     def run(self, pcm, budget, publish):
+        pipeline_started = time.monotonic()
+
         def stage(name, operation):
             budget.remaining()
             started = time.monotonic()
@@ -512,6 +547,7 @@ class Pipeline:
 
         if self.mode == "mock":
             publish(stage="mock", output="MOCK: silence test, no translation")
+            publish(timing=("pipeline_ms", round((time.monotonic() - pipeline_started) * 1000)))
             return "MOCK - NO TRANSLATION", b"\0\0" * 800
         transcript = stage("stt", lambda: self.engine.transcribe(budget, pcm))
         publish(transcript=transcript)
@@ -523,4 +559,5 @@ class Pipeline:
             display = ("UNTRANSLATED: " if self.local_translation == "placeholder" else "SOURCE: ") + transcript
         publish(output=output)
         audio = stage("tts", lambda: wave_to_pcm(self.engine.synthesize(budget, output)))
+        publish(timing=("pipeline_ms", round((time.monotonic() - pipeline_started) * 1000)))
         return display, audio

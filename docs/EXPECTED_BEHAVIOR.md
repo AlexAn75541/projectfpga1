@@ -2,7 +2,7 @@
 
 This document defines the exact expected behavior of the **Basys 3 FPGA** (`xc7a35tcpg236-1`, 100 MHz), the **USB-UART protocol**, and the **Windows 11 host** — grounded directly in `fpga/`, `docs/protocol.md`, and `server/` — followed by an ordered checklist to verify everything from simulation through live hardware.
 
-> For visual pin-by-pin wiring diagrams and Pmod header maps see [WIRING_GUIDE.md](WIRING_GUIDE.md). For setup commands see [README.md](README.md). For the wire format and golden frames see [docs/protocol.md](docs/protocol.md). For current verified status see [AGENTS.md](AGENTS.md).
+> For visual pin-by-pin wiring diagrams and Pmod header maps see [WIRING_GUIDE.md](WIRING_GUIDE.md). For project structure and Vivado GUI steps see [../README.md](../README.md). For the wire format and golden frames see [protocol.md](protocol.md). For current verified status see [../AGENTS.md](../AGENTS.md).
 
 ---
 
@@ -70,7 +70,7 @@ This document defines the exact expected behavior of the **Basys 3 FPGA** (`xc7a
    - Host records `capture_ms` and switches phase `recording → inference` (`queued → stt → translation → tts`).
 3. **Host inference pipeline:**
    - **Default (`VOICEBRIDGE_TRANSLATION=placeholder`):** Runs FLM Whisper STT (`whisper-v3-turbo-FLM`), skips translation, prefixes LCD text with `UNTRANSLATED: `, shows `Local · no translation`.
-   - **Local translation (`VOICEBRIDGE_TRANSLATION=lemonade`):** Runs FLM Whisper STT → FLM chat translation (`nemotron3.5-bolt-e4b-FLM`, prompt-injection guarded, `max_tokens: 160`, rejects non-`stop` finish reasons) → persistent Windows SAPI worker outputting **16 kHz mono PCM16 directly** to memory.
+   - **Local translation (`VOICEBRIDGE_TRANSLATION=lemonade`):** Runs FLM Whisper STT → FLM chat translation (`hy-mt3-flash-1.8b-FLM`, prompt-injection guarded, `max_tokens: 160`, rejects non-`stop` finish reasons; `nemotron3.5-bolt-e4b-FLM` optional fallback) → persistent Windows SAPI worker outputting **16 kHz mono PCM16 directly** to memory.
    - **`--backend mock`:** Skips all inference and returns `MOCK - NO TRANSLATION` with 50 ms of silence.
    - **`--backend google`:** Opt-in REST STT → Translate v2 → TTS (LINEAR16 16 kHz) using `GOOGLE_CLOUD_ACCESS_TOKEN`.
 4. **Text & audio playback:**
@@ -120,7 +120,7 @@ Run stages **A → F** in order. Do not skip Stage B before powering/programming
 # 1. RTL simulation (4 benches: tb_audio, tb_i2c_lcd, tb_transport, tb_vad)
 .\scripts\sim.ps1
 
-# 2. Windows host tests (expected: 22/22 OK), bytecode check, dependency check
+# 2. Windows host tests (expected: 23/23 OK), bytecode check, dependency check
 .\server\.venv\Scripts\python.exe -X utf8 -B -m unittest discover -s server/tests -v
 .\server\.venv\Scripts\python.exe -X utf8 -B -m compileall -q server
 .\server\.venv\Scripts\python.exe -m pip check
@@ -128,15 +128,16 @@ Run stages **A → F** in order. Do not skip Stage B before powering/programming
 # 3. Serial enumeration & Lemonade readiness (does NOT open COM5 or run inference)
 .\program.cmd --ports
 $env:VOICEBRIDGE_TRANSLATION = 'lemonade'
-$env:VOICEBRIDGE_TRANSLATION_MODEL = 'nemotron3.5-bolt-e4b-FLM'
+$env:VOICEBRIDGE_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
 $env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
 .\program.cmd --doctor
+.\program.cmd --warmup
 
 # 4. Read-only JTAG detection (expected: VOICEBRIDGE_JTAG_DEVICES: xc7a35t_0)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\program.ps1 -ListOnly
 ```
 
-- **Pass criteria:** all 4 XSim benches print `PASS`; 22/22 Python tests pass; `COM5` listed; `--doctor` exits 0 showing `whisper-v3-turbo-FLM` and `nemotron3.5-bolt-e4b-FLM` downloaded; JTAG detects `xc7a35t_0`.
+- **Pass criteria:** all 4 XSim benches print `PASS`; 23/23 Python tests pass; `COM5` listed; `--doctor` exits 0 showing `whisper-v3-turbo-FLM` and `hy-mt3-flash-1.8b-FLM` downloaded; `--warmup` exits 0; JTAG detects `xc7a35t_0`.
 
 ### Stage B — Physical pre-power & host serial prep
 
@@ -178,9 +179,11 @@ Open `http://127.0.0.1:8765/`.
 
 ```powershell
 $env:VOICEBRIDGE_TRANSLATION = 'lemonade'
-$env:VOICEBRIDGE_TRANSLATION_MODEL = 'nemotron3.5-bolt-e4b-FLM'
+$env:VOICEBRIDGE_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
 $env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
-.\program.cmd --start
+.\program.cmd --warmup
+.\program.cmd --cli
+# Or launch the native Windows Rust GUI (no HTML/WebView): .\gui.cmd
 ```
 
 Open `http://127.0.0.1:8765/`. Do **1 warm-up turn** first (cold FLM loads take ~23 s STT + ~67 s translation; subsequent turns stay warm).

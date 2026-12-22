@@ -1,6 +1,6 @@
 # VoiceBridge Round 1 — Component & Wiring Guide
 
-Visual pin-by-pin wiring guide for the **Digilent Basys 3** (`xc7a35tcpg236-1`), verified against [fpga/basys3.xdc](fpga/basys3.xdc) (`jc` default) and [fpga/basys3_legacy_ja.xdc](fpga/basys3_legacy_ja.xdc) (`legacy-ja` alternate).
+Visual pin-by-pin wiring guide for the **Digilent Basys 3** (`xc7a35tcpg236-1`), verified against [../fpga/basys3.xdc](../fpga/basys3.xdc) (`jc` default) and [../fpga/basys3_legacy_ja.xdc](../fpga/basys3_legacy_ja.xdc) (`legacy-ja` alternate).
 
 > [!CAUTION]
 > **Voltage safety before powering on:**
@@ -143,7 +143,7 @@ On the Basys 3, each Pmod header has **two rows of 6 pins** (top row = pins **1�
 | `GND` | **JB5** | — | Ground | Common ground |
 | `VCC` | **JB6** | — | 3.3 V | Must support 3.3 V logic & pull-ups |
 
-> PCF8574 pin map used by [fpga/i2c_lcd.v](fpga/i2c_lcd.v): `P0=RS`, `P1=RW`, `P2=E`, `P3=Backlight (active high)`, `P4–P7=D4–D7`.
+> PCF8574 pin map used by [../fpga/i2c_lcd.v](../fpga/i2c_lcd.v): `P0=RS`, `P1=RW`, `P2=E`, `P3=Backlight (active high)`, `P4–P7=D4–D7`.
 
 ### C. MAX98357A amplifier + speaker → Pmod JC (default) or Legacy JA (bottom row)
 

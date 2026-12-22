@@ -39,6 +39,7 @@ SCRIPT = """const put = (id, value) => {
 const names = {
   capture_ms: 'Capture (serial START → END)', stt_ms: 'Speech recognition',
   translation_ms: 'Translation', tts_ms: 'Speech synthesis + normalization',
+  pipeline_ms: 'Host pipeline total',
   rec_end_to_play_started_ms: 'REC_END → PLAY_STARTED',
   rec_end_to_play_end_ack_ms: 'REC_END → PLAY_END ACK'
 };
@@ -52,7 +53,7 @@ async function update() {
       `Parser discards: ${s.frames_discarded}`, s.error, s.updated_at].filter(Boolean).join('\\n'));
     put('transcript', s.transcript || '—');
     put('output', s.output || '—');
-    put('timings', Object.entries(s.timings_ms).map(([key, ms]) => `${names[key]}: ${ms} ms`).join('\\n') || '—');
+    put('timings', Object.entries(s.timings_ms).map(([key, ms]) => `${names[key] || key}: ${ms} ms`).join('\\n') || '—');
   } catch {
     put('status', 'Dashboard disconnected; displayed transcript and timings may be stale.');
   } finally {
