@@ -35,8 +35,11 @@ The default `jc` profile puts the amplifier on JC. Use `-Wiring legacy-ja` only 
 | INMP441 WS | JA2 | L2 | Output |
 | INMP441 SD | JA3 | J2 | Input |
 | INMP441 L/R (low selects left) | JA4 | G2 | Output; alternatively tie mic L/R low and leave JA4 unconnected |
+| INMP441 GND / VDD | JA5 / JA6 | — | Ground / 3.3 V power |
 | LCD SCL | JB1 | A14 | Open-drain |
 | LCD SDA | JB2 | A16 | Open-drain |
+| LCD GND / VCC | JB5 / JB6 | — | Ground / 3.3 V power |
+| MAX98357 GND / VIN | JC5 (legacy JA11) / external 5 V | — | Common ground / external power; leave Pmod 3.3 V unconnected to VIN |
 | MAX98357 BCLK | JC1 (legacy JA7) | K17 (legacy H1) | Output |
 | MAX98357 LRC | JC2 (legacy JA8) | M18 (legacy K2) | Output |
 | MAX98357 DIN | JC3 (legacy JA9) | N17 (legacy H2) | Output |
@@ -87,7 +90,7 @@ $env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop' # or another installed En
 
 Local calls never leave loopback. For a demo, make sure both FLM models are resident if supported and do a warm-up turn; cold start and backend contention can add seconds. A working model is not a latency guarantee. Windows SAPI writes a memory WAV, never to a PC speaker. Optional local TTS: provision `kokoro-v1` and set `VOICEBRIDGE_TTS=kokoro`. See [server/README.md](server/README.md) for configuration and recovery details.
 
-Google Cloud is **opt-in**, never a silent fallback. With a billing-enabled project and the Speech-to-Text, Cloud Translation, and Text-to-Speech APIs enabled, supply a short-lived OAuth token via `GOOGLE_CLOUD_ACCESS_TOKEN` in the Windows process environment and, when required, set `GOOGLE_CLOUD_QUOTA_PROJECT`. Then run `.\program --start --backend google`. This mode sends audio and text outside the machine; only use it with the speakers’ permission. Do not write credentials into the repository or put them on the FPGA.
+Google Cloud is **opt-in**, never a silent fallback. With a billing-enabled project and the Speech-to-Text, Cloud Translation, and Text-to-Speech APIs enabled, supply a short-lived OAuth token via `GOOGLE_CLOUD_ACCESS_TOKEN` in the Windows process environment and, when required, set `GOOGLE_CLOUD_QUOTA_PROJECT`. Then run `.\program --start --backend google`. This mode sends audio and text outside the machine; only use it with the speakers’ permission. Do not write credentials into the repository or put them on the FPGA. Confirm with the judges before substituting the local stack for a Google requirement in the challenge brief.
 
 ## Module map
 
@@ -104,8 +107,8 @@ Google Cloud is **opt-in**, never a silent fallback. With a billing-enabled proj
 
 ## Demo verification
 
-Check capture, English playback, LCD, PTT and VAD separately first. In PTT mode, hold BTNC while speaking and release it when finished. Auto-VAD uses DC rejection and a smoothed amplitude threshold, a short pre-roll, and about 200 ms of silence hangover; audio sent to STT remains unfiltered PCM. The FPGA caps recording at 15 seconds. Use PTT in a noisy room. For a latency run, pre-load the model(s), speak five fresh Vietnamese sentences, and time from physical end-of-speech to audible onset for each. Record correctness and the five latency results. Host stage timings and FPGA `PLAY_STARTED` help diagnose latency but do not include PTT release or VAD hangover before `REC_END`, and cannot verify audible onset. Simulation and successful routing are not substitutes for the physical test.
+Check capture, English playback, LCD, PTT and VAD separately first. In PTT mode, hold BTNC while speaking and release it when finished. Auto-VAD uses DC rejection and a smoothed amplitude threshold, a short pre-roll, and about 200 ms of silence hangover; audio sent to STT remains unfiltered PCM. The FPGA caps recording at 15 seconds. Use PTT in a noisy room. For a latency run, pre-load the model(s), speak five fresh Vietnamese sentences, and time from physical end-of-speech to audible onset for each. Record correctness and the five latency results. Host stage timings and FPGA `PLAY_STARTED` help diagnose latency but do not include PTT release or VAD hangover before `REC_END`, and cannot verify audible onset. Simulation and successful routing are not substitutes for the physical test. One warmed synthetic Windows run took 4.32 s on the host alone (1.76 s STT, 1.44 s translation, 1.07 s TTS), and STT misheard part of the sample. The 3 s target and live accuracy are not yet verified.
 
 ## CI
 
-Hosted GitHub Actions run Windows host tests and Ubuntu RTL simulation. The manual Windows Vivado workflow needs a dedicated runner with the `vivado` label and a protected `vivado-build` environment. Run trusted `main` only on that runner; do not route pull requests to it or expose local serial hardware, credentials, or model-service state. CI artifacts are reports/bitstreams, not deployment or hardware verification.
+Hosted GitHub Actions run Windows host tests and Ubuntu RTL simulation. The manual Windows Vivado workflow needs an up-to-date dedicated Windows runner with Node 24 action support, the `vivado` label, and a protected `vivado-build` environment. Run trusted `main` only on that runner; do not route pull requests to it or expose local serial hardware, credentials, or model-service state. CI artifacts are reports/bitstreams, not deployment or hardware verification.

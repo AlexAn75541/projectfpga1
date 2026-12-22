@@ -11,7 +11,7 @@ Use [AGENTS.md](AGENTS.md) for the current handoff. Check an item only after its
 - [x] Validate Windows launcher diagnostics and 21 host tests without opening the board port or using cloud credentials.
 - [x] Pass all four RTL benches with Windows XSim and local Linux Icarus.
 - [x] Generate JC bitstream and confirm worst setup +0.613 ns, worst hold +0.044 ns, and zero DRC errors at bitgen.
-- [ ] Generate legacy-JA bitstream and verify routed timing and DRC.
+- [x] Generate legacy-JA bitstream and confirm worst setup +1.112 ns, worst hold +0.046 ns, and zero DRC errors at bitgen.
 - [x] Document exact wiring, start/debug, model provisioning, Vivado build, and test instructions.
 
 ## Live validation and publication
@@ -20,4 +20,5 @@ Use [AGENTS.md](AGENTS.md) for the current handoff. Check an item only after its
 - [x] Smoke-test real FLM Whisper, FLM chat translation and SAPI WAV-to-PCM on Windows using ignored synthetic audio. Warm run: 4.32 s on the host; the transcript was not fully accurate. No live or contest result implied.
 - [ ] Verify live Vietnamese recognition and English output, and record five end-of-speech to audible-onset measurements. Average target: ≤3 s.
 - [x] Check staged files for credential patterns, recordings, and generated/legacy artifacts.
-- [ ] Confirm private GitHub destination, publish reviewed sources, and verify hosted CI. Run Windows Vivado CI only on a trusted dedicated runner.
+- [x] Publish reviewed sources to private `AlexAn75541/voicebridge-round-1`.
+- [ ] Verify both hosted jobs on the current workflow revision. The manual Vivado workflow needs a trusted dedicated runner; both profiles passed native Windows Vivado locally.
