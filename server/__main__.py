@@ -39,8 +39,18 @@ def doctor(config, pipeline):
     try:
         health = lemonade.get(budget, "/health")
         print(f"  Version: {health.get('version', '?')}; status: {health.get('status', '?')}")
-        loaded = [f"{m.get('model_name', '?')} ({m.get('status', '?')})"
-                  for m in health.get("all_models_loaded", []) if isinstance(m, dict)]
+        max_models = health.get("max_models") or {}
+        if isinstance(max_models, dict) and max_models:
+            t_max = max_models.get("transcription")
+            l_max = max_models.get("llm")
+            if t_max == -1 and l_max == -1:
+                print("  Slots: unlimited (transcription=-1, llm=-1)")
+            else:
+                print(f"  Slots: transcription={t_max}, llm={l_max}")
+        loaded = [
+            f"{m.get('model_name', '?')} ({m.get('status', '?')}{', pinned' if m.get('pinned') else ''})"
+            for m in health.get("all_models_loaded", []) if isinstance(m, dict)
+        ]
         print(f"  Loaded: {', '.join(loaded) if loaded else 'none (cold)'}")
         system = lemonade.get(budget, "/system-info")
         models = [(config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"}, True),
@@ -78,8 +88,9 @@ def main(argv=None):
     modes.add_argument("--cli", action="store_true", help="Run in the terminal without the dashboard (prints turn text)")
     parser.add_argument("--watch-stdin", action="store_true", help="Stop cleanly when stdin closes (for GUI wrappers)")
     modes.add_argument("--doctor", action="store_true", help="Check dependencies, serial enumeration, and model readiness without inference")
-    modes.add_argument("--warmup", action="store_true", help="Preload downloaded local Lemonade models and warm SAPI without opening serial")
+    modes.add_argument("--warmup", action="store_true", help="Preload and pin downloaded local Lemonade models and warm SAPI without opening serial")
     modes.add_argument("--ports", action="store_true", help="List serial ports without opening them")
+    parser.add_argument("--no-pin", action="store_true", help="With --warmup, load models without pinning them against eviction")
     parser.add_argument("command", nargs="?", choices=("ports",), help="Alias for --ports")
     parser.add_argument("--port", help="Override the serial device (default COM5)")
     parser.add_argument("--baud", type=int, help="Override the baud rate (default 921600)")
@@ -112,10 +123,12 @@ def main(argv=None):
         if pipeline.mode != "local":
             print(f"Warmup skipped: backend is {pipeline.mode} (local only).")
             return 0
-        print(f"Preloading local models for: {pipeline.label}")
+        pin = not args.no_pin
+        print(f"Preloading local models ({'pinned' if pin else 'unpinned'}) for: {pipeline.label}")
         try:
             pipeline.preload(Budget(time.monotonic() + 180, threading.Event()),
-                             report=lambda name, ms: print(f"  {name}: ready ({ms} ms)"))
+                             report=lambda name, ms: print(f"  {name}: ready ({ms} ms)"),
+                             pin=pin)
             return 0
         except SpeechError as exc:
             print(f"Warmup failed: {exc}", file=sys.stderr)

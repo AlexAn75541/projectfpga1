@@ -174,8 +174,8 @@ $env:VOICEBRIDGE_TRANSLATION = 'lemonade'
 $env:VOICEBRIDGE_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
 $env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
 
-.\program.cmd --doctor   # Read-only check (no serial open, no inference)
-.\program.cmd --warmup   # Preload downloaded FLM models + warm persistent 16 kHz SAPI
+.\program.cmd --doctor   # Read-only check (slots, loaded/pinned state; no serial open)
+.\program.cmd --warmup   # Preload & pin downloaded FLM models + warm 16 kHz SAPI (--no-pin to opt out)
 .\program.cmd --cli      # Terminal JSON-line mode (no web server)
 ```
 

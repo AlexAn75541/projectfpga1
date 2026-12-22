@@ -91,7 +91,7 @@ class SpeechTests(unittest.TestCase):
                 return httpx.Response(200, json={"downloaded": downloaded, "recipe": "flm", "labels": ["transcription", "chat"]})
             if req.url.path.endswith("/load"):
                 body = json.loads(req.content)
-                loaded.append(body["model_name"])
+                loaded.append((body["model_name"], body.get("pinned", False)))
                 return httpx.Response(200, json={"status": "success"})
             self.fail(f"Unexpected request: {req.method} {req.url.path}")
 
@@ -99,8 +99,14 @@ class SpeechTests(unittest.TestCase):
         pipe = Pipeline(cfg, "local")
         with self.run_with_transport(handler), patch.object(pipe, "warmup") as warm:
             pipe.preload(budget())
-            self.assertEqual(loaded, [cfg.stt_model, "demo-local-flm"])
+            self.assertEqual(loaded, [(cfg.stt_model, True), ("demo-local-flm", True)])
             warm.assert_called_once()
+
+        loaded.clear()
+        pipe_unpinned = Pipeline(cfg, "local")
+        with self.run_with_transport(handler), patch.object(pipe_unpinned, "warmup"):
+            pipe_unpinned.preload(budget(), pin=False)
+            self.assertEqual(loaded, [(cfg.stt_model, False), ("demo-local-flm", False)])
 
         loaded.clear()
         downloaded = False

@@ -191,11 +191,14 @@ class Lemonade:
             raise SpeechError(f"{name}: {status}; see --doctor (no automatic download)")
         self._verified.add(key)
 
-    def load_model(self, budget, name, feature, recipes):
+    def load_model(self, budget, name, feature, recipes, *, pinned=False):
         self.require_ready(budget, name, feature, recipes)
+        body = {"model_name": name}
+        if pinned:
+            body["pinned"] = True
         try:
             raw = request(self.headers, budget, "POST", httpx.URL(self.base + "/load"),
-                          json={"model_name": name})
+                          json=body)
         except SpeechError:
             self._verified.discard((name, feature))
             raise
@@ -510,7 +513,7 @@ class Pipeline:
         if self.mode == "local" and self.engine.config.tts == "sapi":
             warmup_sapi(self.engine.config.sapi_voice)
 
-    def preload(self, budget, report=None):
+    def preload(self, budget, report=None, *, pin=True):
         if self.mode != "local":
             return
         config = self.engine.config
@@ -521,7 +524,7 @@ class Pipeline:
             steps.append((config.tts_model, "tts", {"kokoro"}))
         for name, feature, recipes in steps:
             started = time.monotonic()
-            self.engine.load_model(budget, name, feature, recipes)
+            self.engine.load_model(budget, name, feature, recipes, pinned=pin)
             if report:
                 report(name, round((time.monotonic() - started) * 1000))
         if config.tts == "sapi":
