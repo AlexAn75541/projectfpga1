@@ -17,8 +17,8 @@ from server.config import Config
 from server.speech import Budget, Lemonade, Pipeline, SpeechError, format_screen_text, pcm_as_wav, wave_to_pcm
 
 
-def budget():
-    return Budget(time.monotonic() + 10, threading.Event())
+def budget(seconds: float = 10):
+    return Budget(time.monotonic() + seconds, threading.Event())
 
 
 class SpeechTests(unittest.TestCase):
@@ -283,7 +283,7 @@ class SpeechTests(unittest.TestCase):
         from server import speech
 
         try:
-            first = speech.sapi_wave("VoiceBridge: Tiếng Việt", "", budget())
+            first = speech.sapi_wave("VoiceBridge: Tiếng Việt", "", budget(30))
             pid1 = speech._sapi_worker.proc.pid
             second = speech.sapi_wave("Hello from persistent SAPI.", "", budget())
             pid2 = speech._sapi_worker.proc.pid

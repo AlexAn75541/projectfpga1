@@ -3,6 +3,7 @@ import asyncio
 import atexit
 import base64
 import binascii
+import contextlib
 import io
 import json
 import os
@@ -363,8 +364,32 @@ def _read_exact(stream, count: int) -> bytes:
     return bytes(buf)
 
 
+@contextlib.contextmanager
+def _watch_proc(proc, budget: Budget | None):
+    if budget is None:
+        yield
+        return
+    done = threading.Event()
+
+    def watchdog():
+        while not done.wait(0.05):
+            try:
+                budget.remaining()
+            except SpeechError:
+                proc.kill()
+                return
+
+    watcher = threading.Thread(target=watchdog, daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        done.set()
+        watcher.join()
+
+
 class _SapiWorker:
-    def __init__(self, voice: str):
+    def __init__(self, voice: str, budget: Budget | None = None):
         if os.name != "nt":
             raise SpeechError("Windows SAPI requires Windows PowerShell and System.Speech")
         windows = os.environ.get("SystemRoot", r"C:\Windows")
@@ -381,9 +406,12 @@ class _SapiWorker:
             )
         except OSError as exc:
             raise SpeechError("Unable to start Windows PowerShell for SAPI") from exc
-        ready = _read_exact(self.proc.stdout, 4)
+        with _watch_proc(self.proc, budget):
+            ready = _read_exact(self.proc.stdout, 4)
         if len(ready) != 4 or struct.unpack("<i", ready)[0] != _SAPI_READY_MAGIC:
             self.close()
+            if budget is not None:
+                budget.remaining()
             raise SpeechError("Windows SAPI failed to initialize; check the installed desktop voice")
 
     def alive(self) -> bool:
@@ -425,7 +453,7 @@ def close_sapi_worker():
 atexit.register(close_sapi_worker)
 
 
-def warmup_sapi(voice: str = ""):
+def warmup_sapi(voice: str = "", budget: Budget | None = None):
     global _sapi_worker
     if os.name != "nt":
         return
@@ -433,7 +461,7 @@ def warmup_sapi(voice: str = ""):
         if _sapi_worker is None or not _sapi_worker.alive() or _sapi_worker.voice != voice:
             if _sapi_worker is not None:
                 _sapi_worker.close()
-            _sapi_worker = _SapiWorker(voice)
+            _sapi_worker = _SapiWorker(voice, budget=budget)
 
 
 def sapi_wave(text, voice, budget):
@@ -450,34 +478,23 @@ def sapi_wave(text, voice, budget):
             if _sapi_worker is None or not _sapi_worker.alive() or _sapi_worker.voice != voice:
                 if _sapi_worker is not None:
                     _sapi_worker.close()
-                _sapi_worker = _SapiWorker(voice)
+                _sapi_worker = _SapiWorker(voice, budget=budget)
             worker = _sapi_worker
-            done = threading.Event()
-
-            def watchdog():
-                while not done.wait(0.05):
-                    try:
-                        budget.remaining()
-                    except SpeechError:
-                        worker.proc.kill()
-                        return
-
-            watcher = threading.Thread(target=watchdog, daemon=True)
-            watcher.start()
             try:
-                worker.proc.stdin.write(struct.pack("<i", len(payload)) + payload)
-                worker.proc.stdin.flush()
-                header = _read_exact(worker.proc.stdout, 4)
-                if len(header) != 4:
-                    raise OSError("SAPI worker closed unexpectedly")
-                length = struct.unpack("<i", header)[0]
-                if length < 0:
-                    raise SpeechError("Windows SAPI failed; check the installed desktop voice")
-                if length == 0 or length % 2 or length > MAX_WAV:
-                    raise SpeechError("Windows SAPI returned invalid PCM data")
-                pcm = _read_exact(worker.proc.stdout, length)
-                if len(pcm) != length:
-                    raise OSError("SAPI worker truncated PCM output")
+                with _watch_proc(worker.proc, budget):
+                    worker.proc.stdin.write(struct.pack("<i", len(payload)) + payload)
+                    worker.proc.stdin.flush()
+                    header = _read_exact(worker.proc.stdout, 4)
+                    if len(header) != 4:
+                        raise OSError("SAPI worker closed unexpectedly")
+                    length = struct.unpack("<i", header)[0]
+                    if length < 0:
+                        raise SpeechError("Windows SAPI failed; check the installed desktop voice")
+                    if length == 0 or length % 2 or length > MAX_WAV:
+                        raise SpeechError("Windows SAPI returned invalid PCM data")
+                    pcm = _read_exact(worker.proc.stdout, length)
+                    if len(pcm) != length:
+                        raise OSError("SAPI worker truncated PCM output")
             except (OSError, BrokenPipeError, ValueError):
                 worker.close()
                 _sapi_worker = None
@@ -491,9 +508,6 @@ def sapi_wave(text, voice, budget):
                     _sapi_worker = None
                 budget.remaining()
                 raise
-            finally:
-                done.set()
-                watcher.join()
             budget.remaining()
             return pcm_as_wav(pcm)
 
@@ -549,9 +563,9 @@ class Pipeline:
         self.label = {"local": local_label, "google": "Google Cloud · translation",
                       "mock": "MOCK · test only · no transcription or translation"}[mode]
 
-    def warmup(self):
+    def warmup(self, budget: Budget | None = None):
         if self.mode == "local" and self.engine.config.tts == "sapi":
-            warmup_sapi(self.engine.config.sapi_voice)
+            warmup_sapi(self.engine.config.sapi_voice, budget=budget)
 
     def preload(self, budget, report=None, *, pin=True):
         if self.mode != "local":
@@ -569,7 +583,7 @@ class Pipeline:
                 report(name, round((time.monotonic() - started) * 1000))
         if config.tts == "sapi":
             started = time.monotonic()
-            self.warmup()
+            self.warmup(budget)
             if report:
                 report("sapi", round((time.monotonic() - started) * 1000))
 
