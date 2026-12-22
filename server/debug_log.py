@@ -117,9 +117,10 @@ def log_startup_context(
     google_key = "present" if os.environ.get("GOOGLE_CLOUD_ACCESS_TOKEN") else "absent"
     logger.debug(
         "Startup mode=%s pid=%d python=%s log_file=%s backend=%s port=%s fallback_port=%s "
-        "baud=%d translation=%s translation_model=%s stt_model=%s tts=%s tts_model=%s "
-        "screen_format=%s source=%s target=%s lemonade_port=%d max_record_s=%s "
-        "ack_timeout_s=%s inference_timeout_s=%s LEMONADE_API_KEY=%s GOOGLE_CLOUD_ACCESS_TOKEN=%s",
+        "baud=%d direction=%s translation=%s translation_model=%s lemonade_startup=%s "
+        "lemonade_ctx_size=%d lemonade_flm_args=%r lemonade_pin=%s lemonade_save_options=%s "
+        "stt_model=%s tts=%s tts_model=%s screen_format=%s source=%s target=%s lemonade_port=%d "
+        "max_record_s=%s ack_timeout_s=%s inference_timeout_s=%s LEMONADE_API_KEY=%s GOOGLE_CLOUD_ACCESS_TOKEN=%s",
         mode,
         os.getpid(),
         sys.version.split()[0],
@@ -128,8 +129,14 @@ def log_startup_context(
         config.port,
         config.fallback_port or "-",
         config.baud,
+        config.direction,
         config.translation,
         config.translation_model,
+        config.lemonade_startup,
+        config.lemonade_ctx_size,
+        config.lemonade_flm_args,
+        config.lemonade_pin,
+        config.lemonade_save_options,
         config.stt_model,
         config.tts,
         config.tts_model,

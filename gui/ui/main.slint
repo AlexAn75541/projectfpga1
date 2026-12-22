@@ -108,7 +108,12 @@ export component MainWindow inherits MaterialWindow {
     in_out property <string> port_text: "COM5";
     in_out property <string> baud_text: "921600";
     in_out property <int> backend_index: 0; // 0=local, 1=mock, 2=google
-    in_out property <int> translation_index: 0; // 0=lemonade, 1=placeholder, 2=off
+    in_out property <int> direction_index: 0; // 0=VI->EN, 1=EN->VI
+    in_out property <int> lemonade_startup_index: 0; // 0=auto, 1=as-is, 2=custom
+    in_out property <string> lemonade_ctx_size: "-1";
+    in_out property <string> lemonade_flm_args: "--pmode turbo";
+    in_out property <bool> lemonade_pin: true;
+    in_out property <bool> lemonade_save_options: false;
     in_out property <string> stt_model: "whisper-v3-turbo-FLM";
     in_out property <string> translation_model: "hy-mt3-flash-1.8b-FLM";
     in_out property <int> tts_index: 0; // 0=sapi, 1=kokoro
@@ -130,7 +135,6 @@ export component MainWindow inherits MaterialWindow {
 
     // Callbacks
     callback auto_connect_scan();
-    callback list_devices();
     callback run_doctor();
     callback run_warmup();
     callback toggle_session();
@@ -138,7 +142,6 @@ export component MainWindow inherits MaterialWindow {
     callback clear_logs();
     callback port_selected(index: int);
     callback backend_changed(index: int);
-    callback translation_changed(index: int);
     callback tts_changed(index: int);
     callback theme_toggled(dark: bool);
 
@@ -174,7 +177,7 @@ export component MainWindow inherits MaterialWindow {
                     }
 
                     MaterialText {
-                        text: "Basys 3 · Vietnamese → English";
+                        text: root.direction_index == 0 ? "Basys 3 · VI → EN" : "Basys 3 · EN → VI";
                         style: MaterialTypography.label_small;
                         color: MaterialPalette.on_surface_variant;
                     }
@@ -251,15 +254,6 @@ export component MainWindow inherits MaterialWindow {
                         text: "Auto Connect";
                         enabled: !root.tool_busy;
                         clicked => { root.auto_connect_scan(); }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    OutlineButton {
-                        text: "Devices";
-                        enabled: !root.tool_busy;
-                        clicked => { root.list_devices(); }
                     }
                 }
 
@@ -412,20 +406,16 @@ export component MainWindow inherits MaterialWindow {
                                     index_changed(idx) => { root.backend_changed(idx); }
                                 }
 
+                                if root.backend_index != 1 : SegmentedButton {
+                                    items: [
+                                        { text: "VI → EN" },
+                                        { text: "EN → VI" },
+                                    ];
+                                    current_index <=> root.direction_index;
+                                }
+
                                 if root.backend_index == 0 : VerticalLayout {
                                     spacing: 10px;
-
-                                    DropDownMenu {
-                                        label: "Translation Mode";
-                                        items: [
-                                            { text: "lemonade (VI → EN)", enabled: !root.session_running },
-                                            { text: "placeholder (echo)", enabled: !root.session_running },
-                                            { text: "off (source only)", enabled: !root.session_running },
-                                        ];
-                                        current_index <=> root.translation_index;
-                                        enabled: !root.session_running;
-                                        selected(idx) => { root.translation_changed(idx); }
-                                    }
 
                                     TextField {
                                         label: "STT Model (FLM)";
@@ -452,6 +442,87 @@ export component MainWindow inherits MaterialWindow {
                                         label: root.tts_index == 0 ? "SAPI Voice" : "Kokoro Voice";
                                         text <=> root.voice_text;
                                         enabled: !root.session_running;
+                                    }
+
+                                    HorizontalDivider {}
+
+                                    MaterialText {
+                                        text: "Lemonade Model Startup";
+                                        style: MaterialTypography.label_medium;
+                                        color: MaterialPalette.primary;
+                                    }
+
+                                    SegmentedButton {
+                                        items: [
+                                            { text: "Auto" },
+                                            { text: "As-Is" },
+                                            { text: "Custom" },
+                                        ];
+                                        current_index <=> root.lemonade_startup_index;
+                                    }
+
+                                    if root.lemonade_startup_index == 0 : MaterialText {
+                                        text: "Auto: pinned, ctx_size=2048 on chat, --pmode turbo on FLM.";
+                                        style: MaterialTypography.body_small;
+                                        color: MaterialPalette.on_surface_variant;
+                                        wrap: word_wrap;
+                                    }
+
+                                    if root.lemonade_startup_index == 1 : MaterialText {
+                                        text: "Leaves Lemonade server & model startup flags as-is.";
+                                        style: MaterialTypography.body_small;
+                                        color: MaterialPalette.on_surface_variant;
+                                        wrap: word_wrap;
+                                    }
+
+                                    if root.lemonade_startup_index == 2 : VerticalLayout {
+                                        spacing: 8px;
+
+                                        TextField {
+                                            label: "Context Size (-1 = default)";
+                                            text <=> root.lemonade_ctx_size;
+                                            enabled: !root.session_running;
+                                        }
+
+                                        TextField {
+                                            label: "FLM Args (safe allowlist)";
+                                            text <=> root.lemonade_flm_args;
+                                            enabled: !root.session_running;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            MaterialText {
+                                                text: "Pin models in NPU";
+                                                style: MaterialTypography.body_small;
+                                                color: MaterialPalette.on_surface_variant;
+                                                vertical_alignment: center;
+                                                horizontal_stretch: 1;
+                                            }
+
+                                            Switch {
+                                                checked <=> root.lemonade_pin;
+                                                enabled: !root.session_running;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            MaterialText {
+                                                text: "Save options to Lemonade";
+                                                style: MaterialTypography.body_small;
+                                                color: MaterialPalette.on_surface_variant;
+                                                vertical_alignment: center;
+                                                horizontal_stretch: 1;
+                                            }
+
+                                            Switch {
+                                                checked <=> root.lemonade_save_options;
+                                                enabled: !root.session_running;
+                                            }
+                                        }
                                     }
                                 }
 
@@ -578,7 +649,7 @@ export component MainWindow inherits MaterialWindow {
                             spacing: 8px;
 
                             MaterialText {
-                                text: "VIETNAMESE INPUT · INMP441 MIC";
+                                text: root.direction_index == 0 ? "VIETNAMESE INPUT · INMP441 MIC" : "ENGLISH INPUT · INMP441 MIC";
                                 style: MaterialTypography.label_small;
                                 color: MaterialPalette.on_surface_variant;
                             }
@@ -603,7 +674,7 @@ export component MainWindow inherits MaterialWindow {
                             spacing: 8px;
 
                             MaterialText {
-                                text: "ENGLISH OUTPUT · MAX98357A + LCD";
+                                text: root.direction_index == 0 ? "ENGLISH OUTPUT · MAX98357A + LCD" : "VIETNAMESE OUTPUT · MAX98357A + LCD";
                                 style: MaterialTypography.label_small;
                                 color: MaterialPalette.primary;
                             }
@@ -732,14 +803,14 @@ export component MainWindow inherits MaterialWindow {
                                         }
 
                                         MaterialText {
-                                            text: "VI: " + item.transcript;
+                                            text: "IN: " + item.transcript;
                                             style: MaterialTypography.body_medium;
                                             color: MaterialPalette.on_surface;
                                             wrap: word_wrap;
                                         }
 
                                         MaterialText {
-                                            text: "EN: " + item.output;
+                                            text: "OUT: " + item.output;
                                             style: MaterialTypography.body_medium;
                                             color: MaterialPalette.on_surface_variant;
                                             wrap: word_wrap;

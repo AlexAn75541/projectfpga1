@@ -9,8 +9,8 @@ mod ui {
 }
 
 use cli::{
-    Backend, CliError, CliEvent, LiveSession, OneShotKind, PortEntry, PortMode, SessionConfig,
-    StateSnapshot, TranslationMode, TtsEngine, find_project_root, run_one_shot,
+    Backend, CliError, CliEvent, Direction, LemonadeStartup, LiveSession, OneShotKind, PortEntry,
+    PortMode, SessionConfig, StateSnapshot, TtsEngine, find_project_root, run_one_shot,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -92,7 +92,12 @@ fn read_config(win: &MainWindow) -> SessionConfig {
         port: win.get_port_text().to_string(),
         baud: win.get_baud_text().to_string(),
         backend: Backend::from_index(win.get_backend_index()),
-        translation: TranslationMode::from_index(win.get_translation_index()),
+        direction: Direction::from_index(win.get_direction_index()),
+        lemonade_startup: LemonadeStartup::from_index(win.get_lemonade_startup_index()),
+        lemonade_ctx_size: win.get_lemonade_ctx_size().to_string(),
+        lemonade_flm_args: win.get_lemonade_flm_args().to_string(),
+        lemonade_pin: win.get_lemonade_pin(),
+        lemonade_save_options: win.get_lemonade_save_options(),
         stt_model: win.get_stt_model().to_string(),
         translation_model: win.get_translation_model().to_string(),
         tts: TtsEngine::from_index(win.get_tts_index()),
@@ -179,9 +184,12 @@ fn apply_snapshot(win: &MainWindow, state: &mut AppState, snap: &StateSnapshot) 
 
     if snap.transcript.is_empty() {
         win.set_has_transcript(false);
-        win.set_transcript_text(SharedString::from(
-            "Waiting for Vietnamese speech from Basys 3…",
-        ));
+        let placeholder = if Direction::from_index(win.get_direction_index()) == Direction::EnToVi {
+            "Waiting for English speech from Basys 3…"
+        } else {
+            "Waiting for Vietnamese speech from Basys 3…"
+        };
+        win.set_transcript_text(SharedString::from(placeholder));
     } else {
         win.set_has_transcript(true);
         win.set_transcript_text(SharedString::from(snap.transcript.as_str()));
@@ -189,9 +197,12 @@ fn apply_snapshot(win: &MainWindow, state: &mut AppState, snap: &StateSnapshot) 
 
     if snap.output.is_empty() {
         win.set_has_output(false);
-        win.set_output_text(SharedString::from(
-            "Translated English output will appear here.",
-        ));
+        let placeholder = if Direction::from_index(win.get_direction_index()) == Direction::EnToVi {
+            "Translated Vietnamese output will appear here."
+        } else {
+            "Translated English output will appear here."
+        };
+        win.set_output_text(SharedString::from(placeholder));
     } else {
         win.set_has_output(true);
         win.set_output_text(SharedString::from(snap.output.as_str()));
@@ -336,9 +347,6 @@ fn handle_event(win: &MainWindow, state: &mut AppState, event: CliEvent) {
             for line in output.lines() {
                 state.push_log(line.to_string());
             }
-            if kind == OneShotKind::Devices {
-                win.set_bottom_tab(1);
-            }
             win.set_log_text(state.logs_joined());
         }
         CliEvent::Snapshot(snap) => {
@@ -445,10 +453,11 @@ fn toggle_session(
         let mut s = state_rc.borrow_mut();
         let debug_tag = if cfg.debug_verbose { ", debug=on" } else { "" };
         s.push_log(format!(
-            "Starting CLI session ({port_desc} @ {}, backend={}, translation={}{debug_tag})…",
+            "Starting CLI session ({port_desc} @ {}, backend={}, direction={}, startup={}{debug_tag})…",
             cfg.baud,
             cfg.backend.as_cli_str(),
-            cfg.translation.as_cli_str()
+            cfg.direction.as_cli_str(),
+            cfg.lemonade_startup.as_cli_str()
         ));
         win.set_log_text(s.logs_joined());
     }
@@ -489,16 +498,6 @@ fn wire_callbacks(
             if let Some(w) = weak.upgrade() {
                 st.borrow_mut().user_triggered_autoconnect = true;
                 launch_one_shot(&w, &st, &tx_c, OneShotKind::Ports);
-            }
-        });
-    }
-    {
-        let weak = win.as_weak();
-        let st = Rc::clone(state);
-        let tx_c = tx.clone();
-        win.on_list_devices(move || {
-            if let Some(w) = weak.upgrade() {
-                launch_one_shot(&w, &st, &tx_c, OneShotKind::Devices);
             }
         });
     }

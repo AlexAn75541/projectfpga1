@@ -201,13 +201,42 @@ def client_with(headers):
                              verify=CA_CONTEXT, trust_env=False, follow_redirects=False)
 
 
+_LANGUAGE_NAMES = {"vi": "Vietnamese", "en": "English"}
+
+
+def _language_name(tag: str) -> str:
+    prefix = tag.split("-", 1)[0].casefold()
+    return _LANGUAGE_NAMES.get(prefix, tag)
+
+
 class Lemonade:
     def __init__(self, config):
         self.config = config
         self.base = f"http://127.0.0.1:{config.lemonade_port}/api/v1"
         token = os.environ.get("LEMONADE_API_KEY")
         self.headers = {"Authorization": f"Bearer {token}"} if token else {}
-        self._verified: set[tuple[str, str]] = set()
+        self._verified: dict[tuple[str, str], str] = {}
+        self._loaded: set[tuple[str, str]] = set()
+
+    def load_options(self, feature: str, recipe: str, *, pin_override: bool | None = None) -> dict:
+        startup = self.config.lemonade_startup
+        if startup == "asis":
+            return {}
+        if startup == "auto":
+            opts: dict = {"pinned": True if pin_override is None else pin_override}
+            if feature == "chat":
+                opts["ctx_size"] = 2048
+            if recipe == "flm":
+                opts["flm_args"] = "--pmode turbo"
+            return opts
+        opts = {"pinned": self.config.lemonade_pin if pin_override is None else pin_override}
+        if feature == "chat" and self.config.lemonade_ctx_size > 0:
+            opts["ctx_size"] = self.config.lemonade_ctx_size
+        if recipe == "flm" and self.config.lemonade_flm_args.strip():
+            opts["flm_args"] = self.config.lemonade_flm_args.strip()
+        if self.config.lemonade_save_options:
+            opts["save_options"] = True
+        return opts
 
     def get(self, budget, path):
         return read_json(request(self.headers, budget, "GET", httpx.URL(self.base + path)))
@@ -229,49 +258,76 @@ class Lemonade:
             return "backend not installed"
         return "downloaded"
 
-    def require_ready(self, budget, name, feature, recipes):
+    def require_ready(self, budget, name, feature, recipes) -> str:
         key = (name, feature)
         if key in self._verified:
             LOG.debug("Lemonade ready cache hit: model=%s feature=%s", name, feature)
-            return
+            return self._verified[key]
         LOG.debug("Lemonade checking readiness: model=%s feature=%s", name, feature)
         info = self.model(budget, name)
         system = self.get(budget, "/system-info")
         status = self.ready(info, system, name, feature, recipes)
         if status != "downloaded":
             raise SpeechError(f"{name}: {status}; see --doctor (no automatic download)")
-        self._verified.add(key)
+        recipe = str(info.get("recipe", ""))
+        self._verified[key] = recipe
+        return recipe
 
-    def load_model(self, budget, name, feature, recipes, *, pinned=False):
-        started = time.monotonic()
+    def _ensure_loaded(self, budget, name, feature, recipes):
         self.require_ready(budget, name, feature, recipes)
-        body = {"model_name": name}
-        if pinned:
-            body["pinned"] = True
+        if self.config.lemonade_startup != "asis" and (name, feature) not in self._loaded:
+            self.load_model(budget, name, feature, recipes)
+
+    def load_model(self, budget, name, feature, recipes, *, pinned: bool | None = None):
+        started = time.monotonic()
+        recipe = self.require_ready(budget, name, feature, recipes)
+        opts = self.load_options(feature, recipe, pin_override=pinned)
+        body = {"model_name": name, **opts}
         try:
             raw = request(self.headers, budget, "POST", httpx.URL(self.base + "/load"),
                           json=body)
-        except SpeechError:
-            self._verified.discard((name, feature))
-            raise
+        except SpeechError as exc:
+            err_text = str(exc)
+            extra = any(k in body for k in ("ctx_size", "flm_args"))
+            if self.config.lemonade_startup == "auto" and extra and ("HTTP 400" in err_text or "HTTP 422" in err_text):
+                fallback_body = {"model_name": name}
+                if "pinned" in body:
+                    fallback_body["pinned"] = body["pinned"]
+                LOG.warning("Lemonade /load rejected auto startup flags for %s (%s); retrying with minimal payload",
+                            name, err_text)
+                try:
+                    raw = request(self.headers, budget, "POST", httpx.URL(self.base + "/load"),
+                                  json=fallback_body)
+                    body = fallback_body
+                except SpeechError:
+                    self._verified.pop((name, feature), None)
+                    self._loaded.discard((name, feature))
+                    raise
+            else:
+                self._verified.pop((name, feature), None)
+                self._loaded.discard((name, feature))
+                raise
         result = read_json(raw)
         if isinstance(result, dict) and result.get("status") not in (None, "success", "ok", "loaded", "already_loaded"):
             raise SpeechError(f"{name}: unexpected load status")
-        LOG.debug("Lemonade load_model name=%s pinned=%s status=%s ms=%d",
-                  name, pinned, result.get("status") if isinstance(result, dict) else "ok",
+        self._loaded.add((name, feature))
+        LOG.debug("Lemonade load_model name=%s startup=%s body_keys=%s status=%s ms=%d",
+                  name, self.config.lemonade_startup, sorted(body.keys()),
+                  result.get("status") if isinstance(result, dict) else "ok",
                   round((time.monotonic() - started) * 1000))
         return result
 
     def transcribe(self, budget, pcm):
         config = self.config
-        self.require_ready(budget, config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"})
+        self._ensure_loaded(budget, config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"})
         try:
             raw = request(self.headers, budget, "POST", httpx.URL(self.base + "/audio/transcriptions"),
                           data={"model": config.stt_model, "response_format": "json",
                                 "language": config.source_language.split("-")[0].lower()},
                           files={"file": ("capture.wav", pcm_as_wav(pcm), "audio/wav")})
         except SpeechError:
-            self._verified.discard((config.stt_model, "transcription"))
+            self._verified.pop((config.stt_model, "transcription"), None)
+            self._loaded.discard((config.stt_model, "transcription"))
             raise
         result = read_json(raw)
         text = text_value(result.get("text") if isinstance(result, dict) else None)
@@ -280,9 +336,9 @@ class Lemonade:
 
     def translate(self, budget, text):
         config = self.config
-        self.require_ready(budget, config.translation_model, "chat", {"flm"})
-        source = "Vietnamese" if config.source_language == "vi-VN" else config.source_language
-        target = "English" if config.target_language == "en-US" else config.target_language
+        self._ensure_loaded(budget, config.translation_model, "chat", {"flm"})
+        source = _language_name(config.source_language)
+        target = _language_name(config.target_language)
         try:
             result = read_json(request(
                 self.headers, budget, "POST", httpx.URL(self.base + "/chat/completions"), json={
@@ -297,15 +353,16 @@ class Lemonade:
                     "chat_template_kwargs": {"enable_thinking": False},
                 }))
         except SpeechError:
-            self._verified.discard((config.translation_model, "chat"))
+            self._verified.pop((config.translation_model, "chat"), None)
+            self._loaded.discard((config.translation_model, "chat"))
             raise
         try:
             choice = result["choices"][0]
             if choice["finish_reason"] != "stop":
                 raise SpeechError("Local translation did not finish; not playing partial text")
             out = text_value(choice["message"]["content"])
-            LOG.debug("Translate model=%s in_chars=%d finish=%s out_chars=%d",
-                      config.translation_model, len(text), choice["finish_reason"], len(out))
+            LOG.debug("Translate model=%s %s->%s in_chars=%d finish=%s out_chars=%d",
+                      config.translation_model, source, target, len(text), choice["finish_reason"], len(out))
             return out
         except (KeyError, IndexError, TypeError) as exc:
             raise SpeechError("Invalid local translation response") from exc
@@ -314,7 +371,7 @@ class Lemonade:
         config = self.config
         if config.tts == "sapi":
             return sapi_wave(text, config.sapi_voice, budget)
-        self.require_ready(budget, config.tts_model, "tts", {"kokoro"})
+        self._ensure_loaded(budget, config.tts_model, "tts", {"kokoro"})
         body = {"model": config.tts_model, "input": text, "response_format": "wav"}
         if config.kokoro_voice:
             body["voice"] = config.kokoro_voice
@@ -324,7 +381,8 @@ class Lemonade:
             LOG.debug("TTS engine=kokoro model=%s chars=%d -> wav_bytes=%d", config.tts_model, len(text), len(wav))
             return wav
         except SpeechError:
-            self._verified.discard((config.tts_model, "tts"))
+            self._verified.pop((config.tts_model, "tts"), None)
+            self._loaded.discard((config.tts_model, "tts"))
             raise
 
 
@@ -584,24 +642,27 @@ class Google:
 class Pipeline:
     def __init__(self, config, mode):
         self.mode = mode
-        self.local_translation = config.translation
         self.screen_format = config.screen_format
         self.engine = {"local": Lemonade, "google": Google}[mode](config) if mode != "mock" else None
-        local_label = "Local · FLM translation" if self.local_translation == "lemonade" else "Local · no translation"
-        self.label = {"local": local_label, "google": "Google Cloud · translation",
-                      "mock": "MOCK · test only · no transcription or translation"}[mode]
+        pair = f"{config.source_language.split('-')[0].upper()} → {config.target_language.split('-')[0].upper()}"
+        self.label = {
+            "local": f"Local · Lemonade ({pair})",
+            "google": f"Google Cloud ({pair})",
+            "mock": "MOCK · test only · no transcription or translation",
+        }[mode]
 
     def warmup(self, budget: Budget | None = None):
         if self.mode == "local" and self.engine.config.tts == "sapi":
             warmup_sapi(self.engine.config.sapi_voice, budget=budget)
 
-    def preload(self, budget, report=None, *, pin=True):
+    def preload(self, budget, report=None, *, pin: bool | None = None):
         if self.mode != "local":
             return
         config = self.engine.config
-        steps = [(config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"})]
-        if self.local_translation == "lemonade":
-            steps.append((config.translation_model, "chat", {"flm"}))
+        steps = [
+            (config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"}),
+            (config.translation_model, "chat", {"flm"}),
+        ]
         if config.tts == "kokoro":
             steps.append((config.tts_model, "tts", {"kokoro"}))
         for name, feature, recipes in steps:
@@ -639,13 +700,9 @@ class Pipeline:
             return "MOCK - NO TRANSLATION", b"\0\0" * 800
         transcript = stage("stt", lambda: self.engine.transcribe(budget, pcm))
         publish(transcript=transcript)
-        if self.mode == "google" or self.local_translation == "lemonade":
-            output = stage("translation", lambda: self.engine.translate(budget, transcript))
-            display = format_screen_text(transcript, output, mode=self.screen_format)
-            LOG.debug("Screen text mode=%s bytes=%d", self.screen_format, len(display))
-        else:
-            output = transcript
-            display = ("UNTRANSLATED: " if self.local_translation == "placeholder" else "SOURCE: ") + transcript
+        output = stage("translation", lambda: self.engine.translate(budget, transcript))
+        display = format_screen_text(transcript, output, mode=self.screen_format)
+        LOG.debug("Screen text mode=%s bytes=%d", self.screen_format, len(display))
         publish(output=output)
         audio = stage("tts", lambda: wave_to_pcm(self.engine.synthesize(budget, output)))
         total_ms = round((time.monotonic() - pipeline_started) * 1000)

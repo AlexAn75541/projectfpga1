@@ -79,27 +79,65 @@ impl Backend {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TranslationMode {
+pub enum Direction {
     #[default]
-    Lemonade,
-    Placeholder,
-    Off,
+    ViToEn,
+    EnToVi,
 }
 
-impl TranslationMode {
+impl Direction {
     pub const fn as_cli_str(self) -> &'static str {
         match self {
-            Self::Lemonade => "lemonade",
-            Self::Placeholder => "placeholder",
-            Self::Off => "off",
+            Self::ViToEn => "vi-en",
+            Self::EnToVi => "en-vi",
+        }
+    }
+
+    pub const fn source_lang(self) -> &'static str {
+        match self {
+            Self::ViToEn => "vi-VN",
+            Self::EnToVi => "en-US",
+        }
+    }
+
+    pub const fn target_lang(self) -> &'static str {
+        match self {
+            Self::ViToEn => "en-US",
+            Self::EnToVi => "vi-VN",
+        }
+    }
+
+    pub const fn from_index(index: i32) -> Self {
+        if index == 1 {
+            Self::EnToVi
+        } else {
+            Self::ViToEn
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LemonadeStartup {
+    #[default]
+    Auto,
+    AsIs,
+    Custom,
+}
+
+impl LemonadeStartup {
+    pub const fn as_cli_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::AsIs => "asis",
+            Self::Custom => "custom",
         }
     }
 
     pub const fn from_index(index: i32) -> Self {
         match index {
-            1 => Self::Placeholder,
-            2 => Self::Off,
-            _ => Self::Lemonade,
+            1 => Self::AsIs,
+            2 => Self::Custom,
+            _ => Self::Auto,
         }
     }
 }
@@ -127,7 +165,6 @@ impl TtsEngine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OneShotKind {
     Ports,
-    Devices,
     Doctor,
     Warmup,
 }
@@ -136,7 +173,6 @@ impl OneShotKind {
     pub const fn as_flag(self) -> &'static str {
         match self {
             Self::Ports => "--ports",
-            Self::Devices => "--devices",
             Self::Doctor => "--doctor",
             Self::Warmup => "--warmup",
         }
@@ -145,7 +181,6 @@ impl OneShotKind {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Ports => "Ports",
-            Self::Devices => "Devices",
             Self::Doctor => "Doctor",
             Self::Warmup => "Warmup",
         }
@@ -196,7 +231,12 @@ pub struct SessionConfig {
     pub port: String,
     pub baud: String,
     pub backend: Backend,
-    pub translation: TranslationMode,
+    pub direction: Direction,
+    pub lemonade_startup: LemonadeStartup,
+    pub lemonade_ctx_size: String,
+    pub lemonade_flm_args: String,
+    pub lemonade_pin: bool,
+    pub lemonade_save_options: bool,
     pub stt_model: String,
     pub translation_model: String,
     pub tts: TtsEngine,
@@ -213,7 +253,12 @@ impl Default for SessionConfig {
             port: "COM5".to_string(),
             baud: "921600".to_string(),
             backend: Backend::Local,
-            translation: TranslationMode::Lemonade,
+            direction: Direction::ViToEn,
+            lemonade_startup: LemonadeStartup::Auto,
+            lemonade_ctx_size: "-1".to_string(),
+            lemonade_flm_args: "--pmode turbo".to_string(),
+            lemonade_pin: true,
+            lemonade_save_options: false,
             stt_model: "whisper-v3-turbo-FLM".to_string(),
             translation_model: "hy-mt3-flash-1.8b-FLM".to_string(),
             tts: TtsEngine::Sapi,
@@ -272,6 +317,44 @@ fn resolve_python(root: &Path) -> (PathBuf, &'static [&'static str]) {
     }
 }
 
+fn apply_lemonade_startup_args(cmd: &mut Command, cfg: &SessionConfig) {
+    match cfg.lemonade_startup {
+        LemonadeStartup::Custom => {
+            let ctx = cfg.lemonade_ctx_size.trim();
+            if ctx.is_empty() {
+                cmd.env_remove("VOICEBRIDGE_LEMONADE_CTX_SIZE");
+            } else {
+                cmd.args(["--lemonade-ctx-size", ctx])
+                    .env("VOICEBRIDGE_LEMONADE_CTX_SIZE", ctx);
+            }
+            let flm = cfg.lemonade_flm_args.trim();
+            if flm.is_empty() {
+                cmd.env_remove("VOICEBRIDGE_LEMONADE_FLM_ARGS");
+            } else {
+                cmd.args(["--lemonade-flm-args", flm])
+                    .env("VOICEBRIDGE_LEMONADE_FLM_ARGS", flm);
+            }
+            if cfg.lemonade_pin {
+                cmd.env("VOICEBRIDGE_LEMONADE_PIN", "1");
+            } else {
+                cmd.arg("--no-pin").env("VOICEBRIDGE_LEMONADE_PIN", "0");
+            }
+            if cfg.lemonade_save_options {
+                cmd.arg("--lemonade-save-options")
+                    .env("VOICEBRIDGE_LEMONADE_SAVE_OPTIONS", "1");
+            } else {
+                cmd.env("VOICEBRIDGE_LEMONADE_SAVE_OPTIONS", "0");
+            }
+        }
+        LemonadeStartup::Auto | LemonadeStartup::AsIs => {
+            cmd.env_remove("VOICEBRIDGE_LEMONADE_CTX_SIZE")
+                .env_remove("VOICEBRIDGE_LEMONADE_FLM_ARGS")
+                .env_remove("VOICEBRIDGE_LEMONADE_PIN")
+                .env_remove("VOICEBRIDGE_LEMONADE_SAVE_OPTIONS");
+        }
+    }
+}
+
 pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> Command {
     let (program, prefix) = resolve_python(root);
     let mut cmd = Command::new(program);
@@ -306,14 +389,30 @@ pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> C
     }
     cmd.args(["--backend", cfg.backend.as_cli_str()]);
 
+    cmd.args([
+        "--direction",
+        cfg.direction.as_cli_str(),
+        "--lemonade-startup",
+        cfg.lemonade_startup.as_cli_str(),
+    ]);
+
     cmd.env("VOICEBRIDGE_BAUD", baud)
-        .env("VOICEBRIDGE_TRANSLATION", cfg.translation.as_cli_str())
+        .env("VOICEBRIDGE_TRANSLATION", "lemonade")
+        .env("VOICEBRIDGE_DIRECTION", cfg.direction.as_cli_str())
+        .env("VOICEBRIDGE_SOURCE_LANGUAGE", cfg.direction.source_lang())
+        .env("VOICEBRIDGE_TARGET_LANGUAGE", cfg.direction.target_lang())
+        .env(
+            "VOICEBRIDGE_LEMONADE_STARTUP",
+            cfg.lemonade_startup.as_cli_str(),
+        )
         .env("VOICEBRIDGE_STT_MODEL", cfg.stt_model.trim())
         .env(
             "VOICEBRIDGE_TRANSLATION_MODEL",
             cfg.translation_model.trim(),
         )
         .env("VOICEBRIDGE_TTS", cfg.tts.as_cli_str());
+
+    apply_lemonade_startup_args(&mut cmd, cfg);
 
     match cfg.tts {
         TtsEngine::Sapi => {
@@ -394,12 +493,12 @@ where
     F: Fn(CliEvent) + Send + Sync + 'static,
 {
     thread::spawn(move || {
-        let mut cmd = if matches!(kind, OneShotKind::Ports | OneShotKind::Devices) {
+        let mut cmd = if kind == OneShotKind::Ports {
             let (program, prefix) = resolve_python(&root);
             let mut c = Command::new(program);
             c.current_dir(&root)
                 .args(prefix)
-                .args(["-X", "utf8", "-B", "-m", "server", kind.as_flag()]);
+                .args(["-X", "utf8", "-B", "-m", "server", "--ports"]);
             if cfg.debug_verbose {
                 c.arg("--debug").env("VOICEBRIDGE_DEBUG", "1");
             }
@@ -539,7 +638,6 @@ mod tests {
         assert_eq!(ports[1].device, "COM4");
         assert!(!ports[1].is_fpga);
         assert_eq!(parse_ports("No serial ports found.\n"), &[]);
-        assert_eq!(OneShotKind::Devices.as_flag(), "--devices");
     }
 
     #[test]
@@ -568,7 +666,8 @@ mod tests {
             port: "COM7".to_string(),
             baud: "921600".to_string(),
             backend: Backend::Local,
-            translation: TranslationMode::Lemonade,
+            direction: Direction::EnToVi,
+            lemonade_startup: LemonadeStartup::AsIs,
             google_token: "must-not-leak".to_string(),
             ..SessionConfig::default()
         };
@@ -580,6 +679,8 @@ mod tests {
         assert!(args.contains(&"--cli".to_string()));
         assert!(args.contains(&"--watch-stdin".to_string()));
         assert!(args.contains(&"COM7".to_string()));
+        assert!(args.contains(&"en-vi".to_string()));
+        assert!(args.contains(&"asis".to_string()));
         assert!(!args.contains(&"--fallback-port".to_string()));
 
         let envs: BTreeMap<String, Option<String>> = cmd
@@ -593,6 +694,12 @@ mod tests {
             .collect();
         assert_eq!(envs.get("VOICEBRIDGE_PORT").cloned().flatten(), Some("COM7".to_string()));
         assert_eq!(envs.get("VOICEBRIDGE_FALLBACK_PORT").cloned().flatten(), None);
+        assert_eq!(envs.get("VOICEBRIDGE_TRANSLATION").cloned().flatten(), Some("lemonade".to_string()));
+        assert_eq!(envs.get("VOICEBRIDGE_DIRECTION").cloned().flatten(), Some("en-vi".to_string()));
+        assert_eq!(envs.get("VOICEBRIDGE_SOURCE_LANGUAGE").cloned().flatten(), Some("en-US".to_string()));
+        assert_eq!(envs.get("VOICEBRIDGE_TARGET_LANGUAGE").cloned().flatten(), Some("vi-VN".to_string()));
+        assert_eq!(envs.get("VOICEBRIDGE_LEMONADE_STARTUP").cloned().flatten(), Some("asis".to_string()));
+        assert_eq!(envs.get("VOICEBRIDGE_LEMONADE_CTX_SIZE").cloned().flatten(), None);
         assert_eq!(
             envs.get("VOICEBRIDGE_TRANSLATION_MODEL")
                 .cloned()
@@ -604,13 +711,18 @@ mod tests {
             None
         );
 
-        let auto_cfg = SessionConfig {
+        let custom_cfg = SessionConfig {
             port_mode: PortMode::Auto,
             port: "COM5".to_string(),
+            lemonade_startup: LemonadeStartup::Custom,
+            lemonade_ctx_size: "4096".to_string(),
+            lemonade_flm_args: "--pmode balanced --q-len 8".to_string(),
+            lemonade_pin: false,
+            lemonade_save_options: true,
             debug_verbose: true,
             ..SessionConfig::default()
         };
-        let auto_cmd = build_command(Path::new("."), &auto_cfg, &["--cli", "--watch-stdin"]);
+        let auto_cmd = build_command(Path::new("."), &custom_cfg, &["--cli", "--watch-stdin"]);
         let auto_args: Vec<String> = auto_cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -619,6 +731,11 @@ mod tests {
         assert!(auto_args.contains(&"--fallback-port".to_string()));
         assert!(auto_args.contains(&"COM5".to_string()));
         assert!(auto_args.contains(&"--debug".to_string()));
+        assert!(auto_args.contains(&"--lemonade-ctx-size".to_string()));
+        assert!(auto_args.contains(&"4096".to_string()));
+        assert!(auto_args.contains(&"--lemonade-flm-args".to_string()));
+        assert!(auto_args.contains(&"--no-pin".to_string()));
+        assert!(auto_args.contains(&"--lemonade-save-options".to_string()));
         let auto_envs: BTreeMap<String, Option<String>> = auto_cmd
             .get_envs()
             .map(|(k, v)| {
@@ -629,6 +746,8 @@ mod tests {
             })
             .collect();
         assert_eq!(auto_envs.get("VOICEBRIDGE_DEBUG").cloned().flatten(), Some("1".to_string()));
+        assert_eq!(auto_envs.get("VOICEBRIDGE_LEMONADE_PIN").cloned().flatten(), Some("0".to_string()));
+        assert_eq!(auto_envs.get("VOICEBRIDGE_LEMONADE_SAVE_OPTIONS").cloned().flatten(), Some("1".to_string()));
         assert!(!args.contains(&"--debug".to_string()));
         assert_eq!(envs.get("VOICEBRIDGE_DEBUG").cloned().flatten(), None);
     }

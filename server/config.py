@@ -1,10 +1,54 @@
 import math
 import os
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import dotenv_values
+
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+_FALSE_VALUES = {"0", "false", "no", "off"}
+_ALLOWED_PMODES = {"powersaver", "balanced", "performance", "turbo"}
+_NUMERIC_FLM_FLAGS = {"--prefill-chunk-len", "--img-pre-resize", "--socket", "--q-len", "--preemption"}
+_DIRECTION_LANGS = {
+    "vi-en": ("vi-VN", "en-US"),
+    "en-vi": ("en-US", "vi-VN"),
+}
+
+
+def _parse_bool(value, key: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    norm = str(value).strip().casefold()
+    if norm in _TRUE_VALUES:
+        return True
+    if norm in _FALSE_VALUES:
+        return False
+    raise ValueError(f"Invalid {key}")
+
+
+def _validate_flm_args(raw: str) -> None:
+    text = raw.strip()
+    if not text:
+        return
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        raise ValueError("Invalid lemonade_flm_args syntax") from None
+    idx = 0
+    while idx < len(tokens):
+        flag = tokens[idx]
+        if flag == "--pmode":
+            if idx + 1 >= len(tokens) or tokens[idx + 1] not in _ALLOWED_PMODES:
+                raise ValueError("Invalid --pmode value; use powersaver, balanced, performance, or turbo")
+            idx += 2
+        elif flag in _NUMERIC_FLM_FLAGS:
+            if idx + 1 >= len(tokens) or not re.fullmatch(r"-?[0-9]+", tokens[idx + 1]):
+                raise ValueError(f"{flag} requires an integer value")
+            idx += 2
+        else:
+            raise ValueError(f"Unsupported FLM startup flag: {flag}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,8 +63,14 @@ class Config:
     tts: str = "sapi"
     kokoro_voice: str = ""
     sapi_voice: str = ""
-    translation: str = "placeholder"
+    translation: str = "lemonade"
     translation_model: str = "hy-mt3-flash-1.8b-FLM"
+    direction: str = "vi-en"
+    lemonade_startup: str = "auto"
+    lemonade_ctx_size: int = -1
+    lemonade_flm_args: str = ""
+    lemonade_pin: bool = True
+    lemonade_save_options: bool = False
     screen_format: str = "both"
     source_language: str = "vi-VN"
     target_language: str = "en-US"
@@ -29,11 +79,34 @@ class Config:
     inference_timeout: float = 50.0
 
     @classmethod
-    def load(cls, *, port=None, baud=None, fallback_port=None):
+    def load(
+        cls,
+        *,
+        port=None,
+        baud=None,
+        fallback_port=None,
+        direction=None,
+        lemonade_startup=None,
+        lemonade_ctx_size=None,
+        lemonade_flm_args=None,
+        lemonade_pin=None,
+        lemonade_save_options=None,
+    ):
         env_file = dotenv_values(Path(__file__).with_name(".env"), interpolate=False, encoding="utf-8-sig")
         defaults = cls()
-        overrides = {"port": port, "baud": baud, "fallback_port": fallback_port}
+        overrides = {
+            "port": port,
+            "baud": baud,
+            "fallback_port": fallback_port,
+            "direction": direction,
+            "lemonade_startup": lemonade_startup,
+            "lemonade_ctx_size": lemonade_ctx_size,
+            "lemonade_flm_args": lemonade_flm_args,
+            "lemonade_pin": lemonade_pin,
+            "lemonade_save_options": lemonade_save_options,
+        }
         values = {}
+        explicit = set()
         for name in cls.__dataclass_fields__:
             key = "VOICEBRIDGE_" + name.upper()
             default = getattr(defaults, name)
@@ -41,10 +114,31 @@ class Config:
             if value is None:
                 value = os.environ.get(key, env_file.get(key))
             if value is not None:
-                try:
-                    values[name] = type(default)(value)
-                except ValueError:
-                    raise ValueError(f"Invalid {key}") from None
+                explicit.add(name)
+                if isinstance(default, bool):
+                    values[name] = _parse_bool(value, key)
+                else:
+                    try:
+                        values[name] = type(default)(value)
+                    except ValueError:
+                        raise ValueError(f"Invalid {key}") from None
+        # Sync direction <-> source/target languages unless overridden explicitly.
+        eff_dir = values.get("direction", defaults.direction).strip().casefold()
+        if "direction" in explicit:
+            if eff_dir in _DIRECTION_LANGS:
+                src, dst = _DIRECTION_LANGS[eff_dir]
+                if "source_language" not in explicit:
+                    values["source_language"] = src
+                if "target_language" not in explicit:
+                    values["target_language"] = dst
+            values["direction"] = eff_dir
+        elif "source_language" in explicit or "target_language" in explicit:
+            src_val = values.get("source_language", defaults.source_language).casefold()
+            dst_val = values.get("target_language", defaults.target_language).casefold()
+            if src_val.startswith("en") and dst_val.startswith("vi"):
+                values["direction"] = "en-vi"
+            elif src_val.startswith("vi") and dst_val.startswith("en"):
+                values["direction"] = "vi-en"
         return cls(**values).validate()
 
     def validate(self):
@@ -62,8 +156,17 @@ class Config:
             val = getattr(self, name)
             if not math.isfinite(val) or not 0.1 <= val <= ceiling:
                 raise ValueError(f"{name} must be between 0.1 and {ceiling} seconds")
-        if self.tts not in {"sapi", "kokoro"} or self.translation not in {"placeholder", "lemonade", "off"}:
-            raise ValueError("TTS must be sapi or kokoro; translation must be placeholder, lemonade or off")
+        if self.tts not in {"sapi", "kokoro"}:
+            raise ValueError("TTS must be sapi or kokoro")
+        if self.translation != "lemonade":
+            raise ValueError("translation must be lemonade")
+        if self.direction not in _DIRECTION_LANGS:
+            raise ValueError("direction must be vi-en or en-vi")
+        if self.lemonade_startup not in {"auto", "asis", "custom"}:
+            raise ValueError("lemonade_startup must be auto, asis, or custom")
+        if self.lemonade_ctx_size != -1 and not 256 <= self.lemonade_ctx_size <= 262144:
+            raise ValueError("lemonade_ctx_size must be -1 or between 256 and 262144")
+        _validate_flm_args(self.lemonade_flm_args)
         if self.screen_format not in {"both", "output"}:
             raise ValueError("screen_format must be both or output")
         for name in ("source_language", "target_language"):

@@ -17,6 +17,8 @@ CLI entry point for the Windows host (`python -m server`, wrapped by `program.cm
 | `--cli` | Runs the serial bridge in terminal JSON-line mode (no HTTP server) |
 | `--watch-stdin` | Stops gracefully when stdin closes (used by `gui/` for clean `COM` release) |
 | `--start` | Runs the serial bridge with the optional loopback-only FastAPI view (`127.0.0.1:8765`) |
+| `--direction` | Translation direction: `vi-en` (VI→EN) or `en-vi` (EN→VI) |
+| `--lemonade-startup`, `--lemonade-ctx-size`, `--lemonade-flm-args`, `--lemonade-save-options`, `--no-pin` | Tune Lemonade model startup flags (`auto`, `asis`, or `custom`) |
 | `--port`, `--fallback-port`, `--auto-connect`, `--baud`, `--backend` | Choose `auto` (default) or explicit `COMx`, optional fallback port, baud rate, or backend (`local` / `google` / `mock`) |
 | `--debug` (`-v`, `--verbose`), `--log-dir`, `--log-file` | Enable verbose `DEBUG` tracing to `stderr` and flushed log files under `logs/` (secret-redacted) |
 

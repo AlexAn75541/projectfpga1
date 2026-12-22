@@ -56,6 +56,8 @@ class SpeechTests(unittest.TestCase):
                     "kokoro": {"default_backend": "cpu", "backends": {"cpu": {"state": "installed"}}}}})
             if req.url.path.endswith("/whisper-v3-turbo-FLM"):
                 return httpx.Response(200, json={"downloaded": True, "recipe": "flm", "labels": ["transcription"]})
+            if req.url.path.endswith("/hy-mt3-flash-1.8b-FLM"):
+                return httpx.Response(200, json={"downloaded": True, "recipe": "flm", "labels": ["chat"]})
             if req.url.path.endswith("/kokoro-v1"):
                 return httpx.Response(200, json={"downloaded": True, "recipe": "kokoro", "labels": ["tts"]})
             if req.url.path.endswith("/audio/transcriptions"):
@@ -63,23 +65,25 @@ class SpeechTests(unittest.TestCase):
                 self.assertIn(b'filename="capture.wav"', req.content)
                 self.assertIn(pcm_as_wav(b"\x01\x02"), req.content)
                 return httpx.Response(200, json={"text": "Tiếng Việt"})
+            if req.url.path.endswith("/chat/completions"):
+                return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": "Vietnamese"}}]})
             if req.url.path.endswith("/audio/speech"):
-                self.assertEqual(json.loads(req.content), {"model": "kokoro-v1", "input": "Tiếng Việt",
+                self.assertEqual(json.loads(req.content), {"model": "kokoro-v1", "input": "Vietnamese",
                                                           "response_format": "wav", "voice": "af_sky"})
                 return httpx.Response(200, content=pcm_as_wav(b"\x03\x04"))
             self.fail(f"Unexpected request: {req.url.path}")
 
-        config = replace(Config(), tts="kokoro", kokoro_voice="af_sky")
+        config = replace(Config(), tts="kokoro", kokoro_voice="af_sky", lemonade_startup="asis")
         updates = []
         with self.run_with_transport(handler):
             result = Pipeline(config, "local").run(b"\x01\x02", budget(), lambda **x: updates.append(x))
-        self.assertEqual(result, ("UNTRANSLATED: Tiếng Việt", b"\x03\x04"))
-        self.assertNotIn({"stage": "translation"}, updates)
+        self.assertEqual(result, ("IN: Tieng Viet | OUT: Vietnamese", b"\x03\x04"))
+        self.assertIn({"stage": "translation"}, updates)
         self.assertTrue(any(u.get("timing", (None,))[0] == "pipeline_ms" for u in updates))
         self.assertEqual([path for method, path in calls if method == "POST"],
-                         ["/api/v1/audio/transcriptions", "/api/v1/audio/speech"])
+                         ["/api/v1/audio/transcriptions", "/api/v1/chat/completions", "/api/v1/audio/speech"])
 
-    def test_preload_checks_readiness_and_refuses_missing_model(self):
+    def test_preload_checks_readiness_and_startup_modes(self):
         loaded = []
         downloaded = True
 
@@ -90,27 +94,56 @@ class SpeechTests(unittest.TestCase):
             if req.method == "GET":
                 return httpx.Response(200, json={"downloaded": downloaded, "recipe": "flm", "labels": ["transcription", "chat"]})
             if req.url.path.endswith("/load"):
-                body = json.loads(req.content)
-                loaded.append((body["model_name"], body.get("pinned", False)))
+                loaded.append(json.loads(req.content))
                 return httpx.Response(200, json={"status": "success"})
             self.fail(f"Unexpected request: {req.method} {req.url.path}")
 
-        cfg = replace(Config(), translation="lemonade", translation_model="demo-local-flm", tts="sapi")
-        pipe = Pipeline(cfg, "local")
-        with self.run_with_transport(handler), patch.object(pipe, "warmup") as warm:
-            pipe.preload(budget())
-            self.assertEqual(loaded, [(cfg.stt_model, True), ("demo-local-flm", True)])
+        # Auto mode: pinned=True, ctx_size=2048 on chat, flm_args="--pmode turbo"
+        cfg_auto = replace(Config(), translation_model="demo-local-flm", tts="sapi", lemonade_startup="auto")
+        pipe_auto = Pipeline(cfg_auto, "local")
+        with self.run_with_transport(handler), patch.object(pipe_auto, "warmup") as warm:
+            pipe_auto.preload(budget())
+            self.assertEqual(loaded, [
+                {"model_name": cfg_auto.stt_model, "pinned": True, "flm_args": "--pmode turbo"},
+                {"model_name": "demo-local-flm", "pinned": True, "ctx_size": 2048, "flm_args": "--pmode turbo"},
+            ])
             warm.assert_called_once()
 
+        # As-is mode: bare model_name only
         loaded.clear()
-        pipe_unpinned = Pipeline(cfg, "local")
-        with self.run_with_transport(handler), patch.object(pipe_unpinned, "warmup"):
-            pipe_unpinned.preload(budget(), pin=False)
-            self.assertEqual(loaded, [(cfg.stt_model, False), ("demo-local-flm", False)])
+        cfg_asis = replace(Config(), translation_model="demo-local-flm", tts="sapi", lemonade_startup="asis")
+        pipe_asis = Pipeline(cfg_asis, "local")
+        with self.run_with_transport(handler), patch.object(pipe_asis, "warmup"):
+            pipe_asis.preload(budget())
+            self.assertEqual(loaded, [
+                {"model_name": cfg_asis.stt_model},
+                {"model_name": "demo-local-flm"},
+            ])
 
+        # Custom mode with explicit ctx_size, flm_args, pin=False, save_options=True
+        loaded.clear()
+        cfg_custom = replace(
+            Config(),
+            translation_model="demo-local-flm",
+            tts="sapi",
+            lemonade_startup="custom",
+            lemonade_ctx_size=4096,
+            lemonade_flm_args="--pmode balanced --q-len 8",
+            lemonade_pin=False,
+            lemonade_save_options=True,
+        )
+        pipe_custom = Pipeline(cfg_custom, "local")
+        with self.run_with_transport(handler), patch.object(pipe_custom, "warmup"):
+            pipe_custom.preload(budget())
+            self.assertEqual(loaded, [
+                {"model_name": cfg_custom.stt_model, "pinned": False, "flm_args": "--pmode balanced --q-len 8", "save_options": True},
+                {"model_name": "demo-local-flm", "pinned": False, "ctx_size": 4096, "flm_args": "--pmode balanced --q-len 8", "save_options": True},
+            ])
+
+        # Missing model refuses to load
         loaded.clear()
         downloaded = False
-        pipe2 = Pipeline(cfg, "local")
+        pipe2 = Pipeline(cfg_auto, "local")
         with self.run_with_transport(handler), self.assertRaises(SpeechError):
             pipe2.preload(budget())
         self.assertEqual(loaded, [])
@@ -118,8 +151,9 @@ class SpeechTests(unittest.TestCase):
     def test_local_flm_translation_sends_only_complete_translation_to_tts(self):
         defaults = Config()
         self.assertEqual((defaults.source_language, defaults.target_language), ("vi-VN", "en-US"))
-        self.assertEqual(defaults.translation, "placeholder")
-        config = replace(defaults, translation="lemonade", translation_model="demo-local-flm").validate()
+        self.assertEqual(defaults.translation, "lemonade")
+        self.assertEqual(defaults.direction, "vi-en")
+        config = replace(defaults, translation_model="demo-local-flm", lemonade_startup="asis").validate()
         transcript, english = "Xin chào!", "Hello!"
         for finish in ("stop", "length"):
             calls = []
@@ -157,6 +191,52 @@ class SpeechTests(unittest.TestCase):
                     tts.assert_not_called()
             self.assertEqual(calls, ["/api/v1/chat/completions"])
 
+    def test_direction_en_to_vi_and_config_validation(self):
+        cfg = Config.load(direction="en-vi")
+        self.assertEqual((cfg.direction, cfg.source_language, cfg.target_language), ("en-vi", "en-US", "vi-VN"))
+
+        with self.assertRaises(ValueError):
+            replace(Config(), translation="placeholder").validate()
+        with self.assertRaises(ValueError):
+            replace(Config(), translation="off").validate()
+        with self.assertRaises(ValueError):
+            replace(Config(), direction="fr-de").validate()
+        with self.assertRaises(ValueError):
+            replace(Config(), lemonade_startup="invalid").validate()
+        with self.assertRaises(ValueError):
+            replace(Config(), lemonade_flm_args="--evil 1").validate()
+        with self.assertRaises(ValueError):
+            replace(Config(), lemonade_flm_args="--pmode turbo; calc").validate()
+        self.assertEqual(
+            replace(Config(), lemonade_flm_args="--pmode turbo --q-len 10").validate().lemonade_flm_args,
+            "--pmode turbo --q-len 10",
+        )
+
+        # Verify EN -> VI sends language=en to STT and English -> Vietnamese prompt to translation
+        seen = {}
+
+        def handler(req):
+            if req.url.path.endswith("/system-info"):
+                return httpx.Response(200, json={"recipes": {"flm": {
+                    "default_backend": "npu", "backends": {"npu": {"state": "installed"}}}}})
+            if req.method == "GET":
+                return httpx.Response(200, json={"recipe": "flm", "downloaded": True, "labels": ["transcription", "chat"]})
+            if req.url.path.endswith("/audio/transcriptions"):
+                seen["stt_has_en"] = b'name="language"\r\n\r\nen' in req.content
+                return httpx.Response(200, json={"text": "Hello"})
+            if req.url.path.endswith("/chat/completions"):
+                seen["prompt"] = json.loads(req.content)["messages"][0]["content"]
+                return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": "Xin chào"}}]})
+            self.fail(f"Unexpected request: {req.url.path}")
+
+        cfg_envi = replace(cfg, lemonade_startup="asis")
+        pipe = Pipeline(cfg_envi, "local")
+        with self.run_with_transport(handler), patch.object(pipe.engine, "synthesize", return_value=pcm_as_wav(b"\x01\x02")):
+            display, _ = pipe.run(b"\x01\x02", budget(), lambda **_: None)
+        self.assertTrue(seen["stt_has_en"])
+        self.assertIn("from English into natural Vietnamese", seen["prompt"])
+        self.assertEqual(display, "IN: Hello | OUT: Xin chao")
+
     def test_missing_models_cloud_catalog_and_redirect_never_post_audio(self):
         system = {"recipes": {"flm": {"default_backend": "npu", "backends": {"npu": {"state": "installed"}}}}}
         for response in (
@@ -170,7 +250,7 @@ class SpeechTests(unittest.TestCase):
                 return httpx.Response(200, json=system) if req.url.path.endswith("/system-info") else response
 
             with self.run_with_transport(handler), self.assertRaises(SpeechError):
-                Lemonade(Config()).transcribe(budget(), b"\0\0")
+                Lemonade(replace(Config(), lemonade_startup="asis")).transcribe(budget(), b"\0\0")
 
     def test_http_cancelled_while_waiting_for_headers(self):
         started = threading.Event()
@@ -265,7 +345,7 @@ class SpeechTests(unittest.TestCase):
                 return httpx.Response(503, json={"error": "reloading"})
             return httpx.Response(200, json={"text": "Xin chào"})
 
-        engine = Lemonade(Config())
+        engine = Lemonade(replace(Config(), lemonade_startup="asis"))
         with self.run_with_transport(handler):
             self.assertEqual(engine.transcribe(budget(), b"\x01\x02"), "Xin chào")
             self.assertEqual(meta_calls, 2)

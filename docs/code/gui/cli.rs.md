@@ -11,10 +11,10 @@ Strongly typed Rust 2024 subprocess and IPC layer that locates the project root,
 | Symbol | Role |
 |---|---|
 | `CliError` | Explicit error enum (`MissingProjectRoot`, `Spawn(io::Error)`) implementing `Display` + `Error` |
-| `PortMode` / `Backend` / `TranslationMode` / `TtsEngine` | Typed enums converting UI segment/dropdown indices into exact CLI values (`Auto` / `Manual` port mode) |
-| `SessionConfig` | Defaults to `PortMode::Auto` (with `COM5` fallback), `921600`, `Backend::Local`, `TranslationMode::Lemonade`, `hy-mt3-flash-1.8b-FLM`, `debug_verbose: false` |
+| `PortMode` / `Backend` / `Direction` / `LemonadeStartup` / `TtsEngine` | Typed enums converting UI segment/dropdown indices into exact CLI values (`VI → EN` / `EN → VI`, Lemonade startup `Auto` / `As-Is` / `Custom`) |
+| `SessionConfig` | Defaults to `PortMode::Auto` (with `COM5` fallback), `921600`, `Backend::Local`, `Direction::ViToEn`, `LemonadeStartup::Auto`, `hy-mt3-flash-1.8b-FLM`, `debug_verbose: false` |
 | `StateSnapshot` | Serde model matching `server/bridge.py`'s JSON snapshot |
-| `run_one_shot()` | Runs `--ports`, `--devices`, `--doctor`, or `--warmup` off the UI thread and invokes an `emit` callback |
+| `run_one_shot()` | Runs `--ports`, `--doctor`, or `--warmup` off the UI thread and invokes an `emit` callback |
 | `LiveSession` | Spawns `--cli --watch-stdin` with piped stdin/stdout/stderr (`CREATE_NO_WINDOW` on Windows) |
 
 ## Lifecycle & Safety

@@ -47,6 +47,19 @@ def doctor(config, pipeline):
         print(f"Serial: {config.port.strip().upper()} @ {config.baud}, 8N1, no flow control — "
               f"{'listed (not opened)' if present else 'not listed'}")
     print(f"Pipeline: {pipeline.label}")
+    print(f"Direction: {config.direction} ({config.source_language} -> {config.target_language})")
+    if pipeline.mode == "local":
+        if config.lemonade_startup == "auto":
+            startup_desc = "auto (pinned, ctx_size=2048 on chat, --pmode turbo on FLM)"
+        elif config.lemonade_startup == "asis":
+            startup_desc = "asis (leave Lemonade server/model flags untouched)"
+        else:
+            startup_desc = (
+                f"custom (ctx_size={config.lemonade_ctx_size}, "
+                f"flm_args={config.lemonade_flm_args or '-'}, "
+                f"pinned={config.lemonade_pin}, save_options={config.lemonade_save_options})"
+            )
+        print(f"Startup flags: {startup_desc}")
     if pipeline.mode == "google":
         print("Google Cloud credentials present in environment; no remote check or audio upload performed.")
         return present
@@ -76,7 +89,7 @@ def doctor(config, pipeline):
         system = lemonade.get(budget, "/system-info")
         models = [(config.stt_model, "transcription", {"flm", "whispercpp", "moonshine"}, True),
                   (config.tts_model, "tts", {"kokoro"}, config.tts == "kokoro"),
-                  (config.translation_model, "chat", {"flm"}, config.translation == "lemonade")]
+                  (config.translation_model, "chat", {"flm"}, True)]
         for name, feature, allowed, selected in models:
             try:
                 model = lemonade.model(budget, name)
@@ -113,7 +126,17 @@ def main(argv=None):
     modes.add_argument("--ports", action="store_true", help="List serial ports without opening them")
     modes.add_argument("--devices", action="store_true", help="List connected serial and USB/FPGA devices without opening them")
     parser.add_argument("--json", action="store_true", help="With --devices or --ports, emit JSON output")
-    parser.add_argument("--no-pin", action="store_true", help="With --warmup, load models without pinning them against eviction")
+    parser.add_argument("--no-pin", action="store_true", help="With --warmup or custom load, do not pin models against eviction")
+    parser.add_argument("--direction", choices=("vi-en", "en-vi"),
+                        help="Translation direction: vi-en (VI->EN) or en-vi (EN->VI)")
+    parser.add_argument("--lemonade-startup", choices=("auto", "asis", "custom"),
+                        help="Lemonade model startup flags: auto (optimized), asis (untouched), or custom")
+    parser.add_argument("--lemonade-ctx-size", type=int,
+                        help="Custom Lemonade ctx_size for translation model (-1 = server default)")
+    parser.add_argument("--lemonade-flm-args",
+                        help="Custom safe FLM serve args, e.g. '--pmode turbo --q-len 10'")
+    parser.add_argument("--lemonade-save-options", action="store_true",
+                        help="Save custom Lemonade model startup options on load")
     parser.add_argument("--debug", "-v", "--verbose", dest="debug", action="store_true",
                         help="Enable verbose debug tracing to stderr and logs/ folder")
     parser.add_argument("--log-dir", help="Directory for debug log files (default: logs/)")
@@ -179,7 +202,17 @@ def main(argv=None):
         print(f"Debug log: {log_path}", file=sys.stderr)
 
     try:
-        config = Config.load(port=selected_port, baud=args.baud, fallback_port=args.fallback_port)
+        config = Config.load(
+            port=selected_port,
+            baud=args.baud,
+            fallback_port=args.fallback_port,
+            direction=args.direction,
+            lemonade_startup=args.lemonade_startup,
+            lemonade_ctx_size=args.lemonade_ctx_size,
+            lemonade_flm_args=args.lemonade_flm_args,
+            lemonade_pin=False if args.no_pin else None,
+            lemonade_save_options=True if args.lemonade_save_options else None,
+        )
         pipeline = Pipeline(config, args.backend)
     except ValueError as exc:
         close_logging()
@@ -197,13 +230,17 @@ def main(argv=None):
             print(f"Warmup skipped: backend is {pipeline.mode} (local only).")
             close_logging()
             return 0
-        pin = not args.no_pin
-        print(f"Preloading local models ({'pinned' if pin else 'unpinned'}) for: {pipeline.label}")
+        pin_override = False if args.no_pin else None
+        mode_note = (
+            "asis (untouched)" if config.lemonade_startup == "asis"
+            else f"{config.lemonade_startup}, {'pinned' if (config.lemonade_pin if pin_override is None else pin_override) else 'unpinned'}"
+        )
+        print(f"Preloading local models ({mode_note}) for: {pipeline.label}")
         try:
             pipeline.preload(Budget(time.monotonic() + 180, threading.Event()),
                              report=lambda name, ms: print(f"  {name}: ready ({ms} ms)"),
-                             pin=pin)
-            LOG.debug("Warmup completed pinned=%s", pin)
+                             pin=pin_override)
+            LOG.debug("Warmup completed startup=%s pin_override=%s", config.lemonade_startup, pin_override)
             return 0
         except SpeechError as exc:
             LOG.debug("Warmup failed: %s", exc)
@@ -217,12 +254,6 @@ def main(argv=None):
         logging.warning("GOOGLE CLOUD ENABLED: recordings and text will leave this computer.")
     elif args.backend == "mock":
         logging.warning("MOCK: synthetic silence only; no speech recognition or translation.")
-    elif config.translation != "lemonade":
-        logging.warning(
-            "Local translation is set to '%s' (echo mode, NOT translating). "
-            "Set VOICEBRIDGE_TRANSLATION=lemonade for Vietnamese -> English.",
-            config.translation,
-        )
     stop = threading.Event()
     state = State(config, pipeline.label)
     worker = SerialWorker(config, Bridge(config, pipeline, state), stop)
