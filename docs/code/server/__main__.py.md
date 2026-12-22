@@ -10,7 +10,8 @@ CLI entry point for the Windows host (`python -m server`, wrapped by `program.cm
 
 | Flag | Description |
 |---|---|
-| `--ports` (or `ports`) | Lists serial ports without opening them (marks auto-detected FPGA port with `fpga` + reason) |
+| `--ports` (or `ports`) | Lists serial ports without opening them (marks auto-detected FPGA port with `fpga` + reason; supports `--json`) |
+| `--devices` (or `devices`) | Lists connected serial COM **and** Windows USB/FPGA PnP devices without opening ports (supports `--json` and `--debug`) |
 | `--doctor` | Read-only check of Python packages, `auto`/manual `COM` resolution, Lemonade slot limits (`unlimited`), loaded/pinned models, and PowerShell SAPI presence |
 | `--warmup` | Preloads and **pins** downloaded local Lemonade FLM models and warms the persistent SAPI worker (`--no-pin` to opt out) |
 | `--cli` | Runs the serial bridge in terminal JSON-line mode (no HTTP server) |

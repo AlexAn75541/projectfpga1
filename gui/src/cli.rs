@@ -127,6 +127,7 @@ impl TtsEngine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OneShotKind {
     Ports,
+    Devices,
     Doctor,
     Warmup,
 }
@@ -135,6 +136,7 @@ impl OneShotKind {
     pub const fn as_flag(self) -> &'static str {
         match self {
             Self::Ports => "--ports",
+            Self::Devices => "--devices",
             Self::Doctor => "--doctor",
             Self::Warmup => "--warmup",
         }
@@ -143,6 +145,7 @@ impl OneShotKind {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Ports => "Ports",
+            Self::Devices => "Devices",
             Self::Doctor => "Doctor",
             Self::Warmup => "Warmup",
         }
@@ -391,12 +394,12 @@ where
     F: Fn(CliEvent) + Send + Sync + 'static,
 {
     thread::spawn(move || {
-        let mut cmd = if kind == OneShotKind::Ports {
+        let mut cmd = if matches!(kind, OneShotKind::Ports | OneShotKind::Devices) {
             let (program, prefix) = resolve_python(&root);
             let mut c = Command::new(program);
             c.current_dir(&root)
                 .args(prefix)
-                .args(["-X", "utf8", "-B", "-m", "server", "--ports"]);
+                .args(["-X", "utf8", "-B", "-m", "server", kind.as_flag()]);
             if cfg.debug_verbose {
                 c.arg("--debug").env("VOICEBRIDGE_DEBUG", "1");
             }
@@ -536,6 +539,7 @@ mod tests {
         assert_eq!(ports[1].device, "COM4");
         assert!(!ports[1].is_fpga);
         assert_eq!(parse_ports("No serial ports found.\n"), &[]);
+        assert_eq!(OneShotKind::Devices.as_flag(), "--devices");
     }
 
     #[test]

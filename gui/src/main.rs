@@ -336,6 +336,9 @@ fn handle_event(win: &MainWindow, state: &mut AppState, event: CliEvent) {
             for line in output.lines() {
                 state.push_log(line.to_string());
             }
+            if kind == OneShotKind::Devices {
+                win.set_bottom_tab(1);
+            }
             win.set_log_text(state.logs_joined());
         }
         CliEvent::Snapshot(snap) => {
@@ -486,6 +489,16 @@ fn wire_callbacks(
             if let Some(w) = weak.upgrade() {
                 st.borrow_mut().user_triggered_autoconnect = true;
                 launch_one_shot(&w, &st, &tx_c, OneShotKind::Ports);
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = Rc::clone(state);
+        let tx_c = tx.clone();
+        win.on_list_devices(move || {
+            if let Some(w) = weak.upgrade() {
+                launch_one_shot(&w, &st, &tx_c, OneShotKind::Devices);
             }
         });
     }

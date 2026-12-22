@@ -130,6 +130,7 @@ export component MainWindow inherits MaterialWindow {
 
     // Callbacks
     callback auto_connect_scan();
+    callback list_devices();
     callback run_doctor();
     callback run_warmup();
     callback toggle_session();
@@ -250,6 +251,15 @@ export component MainWindow inherits MaterialWindow {
                         text: "Auto Connect";
                         enabled: !root.tool_busy;
                         clicked => { root.auto_connect_scan(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    OutlineButton {
+                        text: "Devices";
+                        enabled: !root.tool_busy;
+                        clicked => { root.list_devices(); }
                     }
                 }
 

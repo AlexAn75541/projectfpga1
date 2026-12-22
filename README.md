@@ -77,6 +77,7 @@ $env:VOICEBRIDGE_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
 $env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
 
 .\program.cmd --ports             # List serial ports & highlight auto-detected Basys 3
+.\program.cmd --devices           # List connected serial COM + USB/FPGA devices (--json optional)
 .\program.cmd --doctor            # Check deps, auto/manual COM, Lemonade slots & pinned models
 .\program.cmd --warmup            # Preload & pin both FLM models + warm 16 kHz SAPI (--no-pin to opt out)
 .\program.cmd --cli --debug       # Verbose debug trace to stderr + gitignored logs/ folder

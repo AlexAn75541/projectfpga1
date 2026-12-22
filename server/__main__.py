@@ -11,7 +11,13 @@ from pathlib import Path
 from .bridge import Bridge, SerialWorker, State
 from .config import Config
 from .debug_log import close_logging, log_startup_context, setup_logging
-from .ports import detect_fpga_port, list_serial_ports, resolve_port_candidates
+from .ports import (
+    detect_fpga_port,
+    format_connected_devices,
+    list_connected_devices,
+    list_serial_ports,
+    resolve_port_candidates,
+)
 from .speech import Budget, Lemonade, Pipeline, SpeechError
 
 LOG = logging.getLogger(__name__)
@@ -105,12 +111,14 @@ def main(argv=None):
     modes.add_argument("--doctor", action="store_true", help="Check dependencies, serial enumeration, and model readiness without inference")
     modes.add_argument("--warmup", action="store_true", help="Preload and pin downloaded local Lemonade models and warm SAPI without opening serial")
     modes.add_argument("--ports", action="store_true", help="List serial ports without opening them")
+    modes.add_argument("--devices", action="store_true", help="List connected serial and USB/FPGA devices without opening them")
+    parser.add_argument("--json", action="store_true", help="With --devices or --ports, emit JSON output")
     parser.add_argument("--no-pin", action="store_true", help="With --warmup, load models without pinning them against eviction")
     parser.add_argument("--debug", "-v", "--verbose", dest="debug", action="store_true",
                         help="Enable verbose debug tracing to stderr and logs/ folder")
     parser.add_argument("--log-dir", help="Directory for debug log files (default: logs/)")
     parser.add_argument("--log-file", help="Explicit debug log file path")
-    parser.add_argument("command", nargs="?", choices=("ports",), help="Alias for --ports")
+    parser.add_argument("command", nargs="?", choices=("ports", "devices"), help="Alias for --ports or --devices")
     parser.add_argument("--port", help="Serial device (default auto, or explicit e.g. COM5)")
     parser.add_argument("--fallback-port", help="Optional manual COM port used if --port auto cannot connect (e.g. COM5)")
     parser.add_argument("--auto-connect", action="store_true", help="Auto-detect the Basys 3 USB-UART port (same as --port auto)")
@@ -119,15 +127,33 @@ def main(argv=None):
                         help="Google uploads audio/text only when explicitly selected; mock is test-only")
     args = parser.parse_args(argv)
     args.ports |= args.command == "ports"
+    args.devices |= args.command == "devices"
     # --start --cli is accepted as an explicit dashboard-off override.
-    if sum((args.start or args.cli, args.doctor, args.warmup, args.ports)) > 1:
-        parser.error("Choose --start/--cli, --doctor, --warmup, or --ports")
+    if sum((args.start or args.cli, args.doctor, args.warmup, args.ports, args.devices)) > 1:
+        parser.error("Choose --start/--cli, --doctor, --warmup, --ports, or --devices")
+    if args.devices:
+        log_path = setup_logging(debug=args.debug, mode="devices", log_dir=args.log_dir, log_file=args.log_file)
+        if log_path is not None:
+            print(f"Debug log: {log_path}", file=sys.stderr)
+        try:
+            devices = list_connected_devices()
+            if args.json:
+                print(json.dumps([d.to_dict() for d in devices], ensure_ascii=False, indent=2))
+            else:
+                print(format_connected_devices(devices))
+            return 0
+        finally:
+            close_logging()
     if args.ports:
         log_path = setup_logging(debug=args.debug, mode="ports", log_dir=args.log_dir, log_file=args.log_file)
         if log_path is not None:
             print(f"Debug log: {log_path}", file=sys.stderr)
         try:
             found = ports()
+            if args.json:
+                devices = list_connected_devices(include_usb=False, ports=found)
+                print(json.dumps([d.to_dict() for d in devices], ensure_ascii=False, indent=2))
+                return 0
             detected, reason = detect_fpga_port(found)
             LOG.debug("Ports listed count=%d detected=%s reason=%s", len(found), detected, reason)
             for p in found:
