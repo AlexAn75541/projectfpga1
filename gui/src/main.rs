@@ -9,8 +9,8 @@ mod ui {
 }
 
 use cli::{
-    Backend, CliError, CliEvent, LiveSession, OneShotKind, PortEntry, SessionConfig, StateSnapshot,
-    TranslationMode, TtsEngine, find_project_root, run_one_shot,
+    Backend, CliError, CliEvent, LiveSession, OneShotKind, PortEntry, PortMode, SessionConfig,
+    StateSnapshot, TranslationMode, TtsEngine, find_project_root, run_one_shot,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -35,6 +35,7 @@ const TIMING_FIELDS: &[(&str, &str)] = &[
 struct AppState {
     root: Option<PathBuf>,
     ports: Vec<PortEntry>,
+    user_triggered_autoconnect: bool,
     busy: Option<OneShotKind>,
     session: Option<LiveSession>,
     history: VecDeque<TurnItem>,
@@ -53,6 +54,7 @@ impl AppState {
         Self {
             root,
             ports: Vec::new(),
+            user_triggered_autoconnect: false,
             busy: None,
             session: None,
             history: VecDeque::new(),
@@ -86,6 +88,7 @@ impl AppState {
 
 fn read_config(win: &MainWindow) -> SessionConfig {
     SessionConfig {
+        port_mode: PortMode::from_index(win.get_port_mode_index()),
         port: win.get_port_text().to_string(),
         baud: win.get_baud_text().to_string(),
         backend: Backend::from_index(win.get_backend_index()),
@@ -94,6 +97,7 @@ fn read_config(win: &MainWindow) -> SessionConfig {
         translation_model: win.get_translation_model().to_string(),
         tts: TtsEngine::from_index(win.get_tts_index()),
         voice: win.get_voice_text().to_string(),
+        debug_verbose: win.get_debug_verbose(),
         google_token: win.get_google_token().to_string(),
         google_quota_project: win.get_google_quota_project().to_string(),
     }
@@ -235,38 +239,86 @@ fn apply_snapshot(win: &MainWindow, state: &mut AppState, snap: &StateSnapshot) 
     }
 }
 
+fn update_ports_ui(win: &MainWindow, state: &mut AppState, list: Vec<PortEntry>) {
+    let items: Vec<MenuItem> = list
+        .iter()
+        .map(|p| {
+            let base = if p.description.is_empty() {
+                p.device.clone()
+            } else {
+                format!("{} — {}", p.device, p.description)
+            };
+            let text = if p.is_fpga {
+                format!("[FPGA] {base}")
+            } else {
+                base
+            };
+            MenuItem {
+                text: SharedString::from(text),
+                enabled: true,
+                ..MenuItem::default()
+            }
+        })
+        .collect();
+    win.set_port_items(ModelRc::new(VecModel::from(items)));
+
+    let fpga_pos = list.iter().position(|p| p.is_fpga);
+    if let Some(pos) = fpga_pos {
+        if let Some(fpga) = list.get(pos) {
+            let hint = if fpga.fpga_reason.is_empty() {
+                format!("Detected FPGA: {}", fpga.device)
+            } else {
+                format!("Detected FPGA: {} ({})", fpga.device, fpga.fpga_reason)
+            };
+            win.set_auto_port_hint(SharedString::from(hint));
+            if win.get_port_text().trim().is_empty() {
+                win.set_port_text(SharedString::from(fpga.device.as_str()));
+            }
+            if state.user_triggered_autoconnect {
+                win.set_port_mode_index(0);
+                state.push_log(format!("Auto-connect matched {}", fpga.device));
+            }
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        win.set_selected_port_index(pos as i32);
+    } else if let Some(pos) = list
+        .iter()
+        .position(|p| p.device == win.get_port_text().as_str())
+    {
+        win.set_auto_port_hint(SharedString::from(
+            "No Basys 3 detected — pick a Manual COM port or fallback",
+        ));
+        if state.user_triggered_autoconnect {
+            win.set_port_mode_index(1);
+            state.push_log("Auto-connect found no Basys 3; switched to Manual COM.");
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        win.set_selected_port_index(pos as i32);
+    } else if let Some(first) = list.first() {
+        win.set_auto_port_hint(SharedString::from(
+            "No Basys 3 detected — pick a Manual COM port or fallback",
+        ));
+        win.set_port_text(SharedString::from(first.device.as_str()));
+        if state.user_triggered_autoconnect {
+            win.set_port_mode_index(1);
+            state.push_log("Auto-connect found no Basys 3; switched to Manual COM.");
+        }
+        win.set_selected_port_index(0);
+    } else {
+        win.set_auto_port_hint(SharedString::from(
+            "No COM ports detected — plug in Basys 3 or enter a Manual/Fallback port",
+        ));
+        win.set_selected_port_index(-1);
+    }
+    state.user_triggered_autoconnect = false;
+    state.ports = list;
+}
+
 fn handle_event(win: &MainWindow, state: &mut AppState, event: CliEvent) {
     match event {
         CliEvent::Ports(list) => {
-            let items: Vec<MenuItem> = list
-                .iter()
-                .map(|p| {
-                    let text = if p.description.is_empty() {
-                        p.device.clone()
-                    } else {
-                        format!("{} — {}", p.device, p.description)
-                    };
-                    MenuItem {
-                        text: SharedString::from(text),
-                        enabled: true,
-                        ..MenuItem::default()
-                    }
-                })
-                .collect();
-            win.set_port_items(ModelRc::new(VecModel::from(items)));
-            if let Some(pos) = list
-                .iter()
-                .position(|p| p.device == win.get_port_text().as_str())
-            {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-                win.set_selected_port_index(pos as i32);
-            } else if let Some(first) = list.first() {
-                win.set_port_text(SharedString::from(first.device.as_str()));
-                win.set_selected_port_index(0);
-            } else {
-                win.set_selected_port_index(-1);
-            }
-            state.ports = list;
+            update_ports_ui(win, state, list);
+            win.set_log_text(state.logs_joined());
         }
         CliEvent::OneShotDone {
             kind,
@@ -381,11 +433,16 @@ fn toggle_session(
         root
     };
     let cfg = read_config(win);
+    let port_desc = match cfg.port_mode {
+        PortMode::Auto if cfg.port.trim().is_empty() => "auto".to_string(),
+        PortMode::Auto => format!("auto (fallback {})", cfg.port.trim()),
+        PortMode::Manual => cfg.port.trim().to_string(),
+    };
     {
         let mut s = state_rc.borrow_mut();
+        let debug_tag = if cfg.debug_verbose { ", debug=on" } else { "" };
         s.push_log(format!(
-            "Starting CLI session ({} @ {}, backend={}, translation={})…",
-            cfg.port,
+            "Starting CLI session ({port_desc} @ {}, backend={}, translation={}{debug_tag})…",
             cfg.baud,
             cfg.backend.as_cli_str(),
             cfg.translation.as_cli_str()
@@ -425,8 +482,9 @@ fn wire_callbacks(
         let weak = win.as_weak();
         let st = Rc::clone(state);
         let tx_c = tx.clone();
-        win.on_refresh_ports(move || {
+        win.on_auto_connect_scan(move || {
             if let Some(w) = weak.upgrade() {
+                st.borrow_mut().user_triggered_autoconnect = true;
                 launch_one_shot(&w, &st, &tx_c, OneShotKind::Ports);
             }
         });

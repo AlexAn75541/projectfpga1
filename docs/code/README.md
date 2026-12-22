@@ -23,6 +23,8 @@ Simple, one-file-per-module documentation for the entire **VoiceBridge Round 1**
 |---|---|---|
 | [server/\_\_main\_\_.py.md](server/__main__.py.md) | `server/__main__.py` | CLI flags (`--ports`, `--doctor`, `--warmup`, `--cli`, `--start`) |
 | [server/config.py.md](server/config.py.md) | `server/config.py` | Frozen `Config`, `.env` + env precedence, validation |
+| [server/ports.py.md](server/ports.py.md) | `server/ports.py` | Vivado-style Basys 3 auto-connect scoring & fallback resolution |
+| [server/debug_log.py.md](server/debug_log.py.md) | `server/debug_log.py` | Verbose debug logging to `logs/` with secret redaction |
 | [server/protocol.py.md](server/protocol.py.md) | `server/protocol.py` | Wire enums, CRC-16 codec, streaming resync `Parser` |
 | [server/bridge.py.md](server/bridge.py.md) | `server/bridge.py` | Turn machine, `lcd_bytes`, `State`, `SerialWorker` |
 | [server/speech.py.md](server/speech.py.md) | `server/speech.py` | Lemonade FLM, persistent 16 kHz SAPI, opt-in Google |

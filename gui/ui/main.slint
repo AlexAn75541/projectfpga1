@@ -101,6 +101,8 @@ export component MainWindow inherits MaterialWindow {
     in property <bool> progress_indeterminate: false;
 
     // Config
+    in_out property <int> port_mode_index: 0; // 0=Auto Connect, 1=Manual COM
+    in property <string> auto_port_hint: "Auto-detects Basys 3 FTDI USB-UART";
     in property <[MenuItem]> port_items: [];
     in_out property <int> selected_port_index: -1;
     in_out property <string> port_text: "COM5";
@@ -111,6 +113,7 @@ export component MainWindow inherits MaterialWindow {
     in_out property <string> translation_model: "hy-mt3-flash-1.8b-FLM";
     in_out property <int> tts_index: 0; // 0=sapi, 1=kokoro
     in_out property <string> voice_text: "Microsoft Zira Desktop";
+    in_out property <bool> debug_verbose: false;
     in_out property <string> google_token: "";
     in_out property <string> google_quota_project: "";
 
@@ -126,7 +129,7 @@ export component MainWindow inherits MaterialWindow {
     in_out property <int> bottom_tab: 0; // 0=Turn History, 1=CLI Console
 
     // Callbacks
-    callback refresh_ports();
+    callback auto_connect_scan();
     callback run_doctor();
     callback run_warmup();
     callback toggle_session();
@@ -244,9 +247,9 @@ export component MainWindow inherits MaterialWindow {
                 VerticalLayout {
                     alignment: center;
                     OutlineButton {
-                        text: "Ports";
+                        text: "Auto Connect";
                         enabled: !root.tool_busy;
-                        clicked => { root.refresh_ports(); }
+                        clicked => { root.auto_connect_scan(); }
                     }
                 }
 
@@ -317,6 +320,21 @@ export component MainWindow inherits MaterialWindow {
                                     color: MaterialPalette.primary;
                                 }
 
+                                SegmentedButton {
+                                    items: [
+                                        { text: "Auto Connect" },
+                                        { text: "Manual COM" },
+                                    ];
+                                    current_index <=> root.port_mode_index;
+                                }
+
+                                MaterialText {
+                                    text: root.auto_port_hint;
+                                    style: MaterialTypography.body_small;
+                                    color: MaterialPalette.on_surface_variant;
+                                    wrap: word_wrap;
+                                }
+
                                 DropDownMenu {
                                     label: "Detected COM Port";
                                     items: root.port_items;
@@ -329,7 +347,7 @@ export component MainWindow inherits MaterialWindow {
                                     spacing: 8px;
 
                                     TextField {
-                                        label: "Port";
+                                        label: root.port_mode_index == 0 ? "Fallback Port" : "Manual Port";
                                         text <=> root.port_text;
                                         enabled: !root.session_running;
                                         horizontal_stretch: 1;
@@ -340,6 +358,23 @@ export component MainWindow inherits MaterialWindow {
                                         text <=> root.baud_text;
                                         enabled: !root.session_running;
                                         horizontal_stretch: 1;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    MaterialText {
+                                        text: "Verbose debug → logs/";
+                                        style: MaterialTypography.body_small;
+                                        color: MaterialPalette.on_surface_variant;
+                                        vertical_alignment: center;
+                                        horizontal_stretch: 1;
+                                    }
+
+                                    Switch {
+                                        checked <=> root.debug_verbose;
+                                        enabled: !root.session_running;
                                     }
                                 }
                             }

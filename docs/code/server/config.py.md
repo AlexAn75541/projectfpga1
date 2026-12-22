@@ -10,7 +10,8 @@ Loads and validates immutable runtime configuration from defaults, optional `ser
 
 | Field | Env Var | Default |
 |---|---|---|
-| `port` / `baud` | `VOICEBRIDGE_PORT` / `VOICEBRIDGE_BAUD` | `COM5` / `921600` |
+| `port` / `baud` | `VOICEBRIDGE_PORT` / `VOICEBRIDGE_BAUD` | `auto` / `921600` (`auto` or explicit `COMx`) |
+| `fallback_port` | `VOICEBRIDGE_FALLBACK_PORT` | `""` (optional `COMx` if `auto` cannot connect) |
 | `stt_model` | `VOICEBRIDGE_STT_MODEL` | `whisper-v3-turbo-FLM` |
 | `translation` | `VOICEBRIDGE_TRANSLATION` | `placeholder` (`lemonade` enables VI→EN) |
 | `translation_model` | `VOICEBRIDGE_TRANSLATION_MODEL` | `hy-mt3-flash-1.8b-FLM` |

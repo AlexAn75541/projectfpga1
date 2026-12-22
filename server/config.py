@@ -9,7 +9,8 @@ from dotenv import dotenv_values
 
 @dataclass(frozen=True, slots=True)
 class Config:
-    port: str = "COM5"
+    port: str = "auto"
+    fallback_port: str = ""
     baud: int = 921600
     dashboard_port: int = 8765
     lemonade_port: int = 13305
@@ -28,10 +29,10 @@ class Config:
     inference_timeout: float = 50.0
 
     @classmethod
-    def load(cls, *, port=None, baud=None):
+    def load(cls, *, port=None, baud=None, fallback_port=None):
         env_file = dotenv_values(Path(__file__).with_name(".env"), interpolate=False, encoding="utf-8-sig")
         defaults = cls()
-        overrides = {"port": port, "baud": baud}
+        overrides = {"port": port, "baud": baud, "fallback_port": fallback_port}
         values = {}
         for name in cls.__dataclass_fields__:
             key = "VOICEBRIDGE_" + name.upper()
@@ -47,8 +48,12 @@ class Config:
         return cls(**values).validate()
 
     def validate(self):
-        if not re.fullmatch(r"COM[1-9][0-9]{0,4}", self.port, re.IGNORECASE):
-            raise ValueError("Set a Windows serial device such as COM5")
+        port_val = self.port.strip()
+        if port_val.casefold() != "auto" and not re.fullmatch(r"COM[1-9][0-9]{0,4}", port_val, re.IGNORECASE):
+            raise ValueError("Set port to 'auto' or a Windows serial device such as COM5")
+        fallback_val = self.fallback_port.strip()
+        if fallback_val and not re.fullmatch(r"COM[1-9][0-9]{0,4}", fallback_val, re.IGNORECASE):
+            raise ValueError("Set fallback_port to a Windows serial device such as COM5")
         if not 1 <= self.baud <= 4_000_000:
             raise ValueError("Baud must be between 1 and 4000000")
         if not 1 <= self.dashboard_port <= 65535 or not 1 <= self.lemonade_port <= 65535:

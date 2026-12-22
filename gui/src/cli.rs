@@ -40,6 +40,19 @@ impl std::error::Error for CliError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PortMode {
+    #[default]
+    Auto,
+    Manual,
+}
+
+impl PortMode {
+    pub const fn from_index(index: i32) -> Self {
+        if index == 1 { Self::Manual } else { Self::Auto }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Backend {
     #[default]
     Local,
@@ -140,6 +153,8 @@ impl OneShotKind {
 pub struct PortEntry {
     pub device: String,
     pub description: String,
+    pub is_fpga: bool,
+    pub fpga_reason: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -174,6 +189,7 @@ pub struct StateSnapshot {
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
+    pub port_mode: PortMode,
     pub port: String,
     pub baud: String,
     pub backend: Backend,
@@ -182,6 +198,7 @@ pub struct SessionConfig {
     pub translation_model: String,
     pub tts: TtsEngine,
     pub voice: String,
+    pub debug_verbose: bool,
     pub google_token: String,
     pub google_quota_project: String,
 }
@@ -189,6 +206,7 @@ pub struct SessionConfig {
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
+            port_mode: PortMode::Auto,
             port: "COM5".to_string(),
             baud: "921600".to_string(),
             backend: Backend::Local,
@@ -197,6 +215,7 @@ impl Default for SessionConfig {
             translation_model: "hy-mt3-flash-1.8b-FLM".to_string(),
             tts: TtsEngine::Sapi,
             voice: "Microsoft Zira Desktop".to_string(),
+            debug_verbose: false,
             google_token: String::new(),
             google_quota_project: String::new(),
         }
@@ -259,8 +278,24 @@ pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> C
         .args(extra_args);
 
     let port = cfg.port.trim();
-    if !port.is_empty() {
-        cmd.args(["--port", port]);
+    match cfg.port_mode {
+        PortMode::Auto => {
+            cmd.args(["--port", "auto"])
+                .env("VOICEBRIDGE_PORT", "auto");
+            if port.is_empty() {
+                cmd.env_remove("VOICEBRIDGE_FALLBACK_PORT");
+            } else {
+                cmd.args(["--fallback-port", port])
+                    .env("VOICEBRIDGE_FALLBACK_PORT", port);
+            }
+        }
+        PortMode::Manual => {
+            if !port.is_empty() {
+                cmd.args(["--port", port]);
+            }
+            cmd.env("VOICEBRIDGE_PORT", port)
+                .env_remove("VOICEBRIDGE_FALLBACK_PORT");
+        }
     }
     let baud = cfg.baud.trim();
     if !baud.is_empty() {
@@ -268,8 +303,7 @@ pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> C
     }
     cmd.args(["--backend", cfg.backend.as_cli_str()]);
 
-    cmd.env("VOICEBRIDGE_PORT", port)
-        .env("VOICEBRIDGE_BAUD", baud)
+    cmd.env("VOICEBRIDGE_BAUD", baud)
         .env("VOICEBRIDGE_TRANSLATION", cfg.translation.as_cli_str())
         .env("VOICEBRIDGE_STT_MODEL", cfg.stt_model.trim())
         .env(
@@ -290,6 +324,11 @@ pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> C
     }
 
     // Explicitly strip Google credentials unless backend == Google.
+    if cfg.debug_verbose {
+        cmd.arg("--debug").env("VOICEBRIDGE_DEBUG", "1");
+    } else {
+        cmd.env_remove("VOICEBRIDGE_DEBUG");
+    }
     cmd.env_remove("GOOGLE_CLOUD_ACCESS_TOKEN")
         .env_remove("GOOGLE_CLOUD_QUOTA_PROJECT");
     if cfg.backend == Backend::Google {
@@ -317,10 +356,20 @@ pub fn parse_ports(output: &str) -> Vec<PortEntry> {
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("No serial ports found.") {
             continue;
         }
-        if let Some((dev, desc)) = trimmed.split_once('\t') {
+        if trimmed.contains('\t') {
+            let mut cols = trimmed.split('\t');
+            let dev = cols.next().unwrap_or_default().trim();
+            if dev.is_empty() {
+                continue;
+            }
+            let desc = cols.next().unwrap_or_default().trim();
+            let marker = cols.next().unwrap_or_default().trim();
+            let reason = cols.next().unwrap_or_default().trim();
             entries.push(PortEntry {
-                device: dev.trim().to_string(),
-                description: desc.trim().to_string(),
+                device: dev.to_string(),
+                description: desc.to_string(),
+                is_fpga: marker.eq_ignore_ascii_case("fpga"),
+                fpga_reason: reason.to_string(),
             });
         } else if trimmed
             .get(..3)
@@ -329,6 +378,8 @@ pub fn parse_ports(output: &str) -> Vec<PortEntry> {
             entries.push(PortEntry {
                 device: trimmed.to_string(),
                 description: String::new(),
+                is_fpga: false,
+                fpga_reason: String::new(),
             });
         }
     }
@@ -346,6 +397,9 @@ where
             c.current_dir(&root)
                 .args(prefix)
                 .args(["-X", "utf8", "-B", "-m", "server", "--ports"]);
+            if cfg.debug_verbose {
+                c.arg("--debug").env("VOICEBRIDGE_DEBUG", "1");
+            }
             #[cfg(windows)]
             c.creation_flags(CREATE_NO_WINDOW);
             c
@@ -472,12 +526,15 @@ mod tests {
 
     #[test]
     fn parses_ports_output() {
-        let out = "COM5\tUSB Serial Port (COM5)\r\nCOM4\tUSB Serial Port (COM4)\r\n";
+        let out = "COM5\tUSB Serial Port (COM5)\tfpga\tDigilent Basys 3 (FTDI FT2232H)\r\nCOM4\tBluetooth Serial\r\n";
         let ports = parse_ports(out);
         assert_eq!(ports.len(), 2);
         assert_eq!(ports[0].device, "COM5");
         assert_eq!(ports[0].description, "USB Serial Port (COM5)");
+        assert!(ports[0].is_fpga);
+        assert_eq!(ports[0].fpga_reason, "Digilent Basys 3 (FTDI FT2232H)");
         assert_eq!(ports[1].device, "COM4");
+        assert!(!ports[1].is_fpga);
         assert_eq!(parse_ports("No serial ports found.\n"), &[]);
     }
 
@@ -502,7 +559,8 @@ mod tests {
 
     #[test]
     fn builds_command_with_typed_enums_and_no_token_leak() {
-        let cfg = SessionConfig {
+        let manual_cfg = SessionConfig {
+            port_mode: PortMode::Manual,
             port: "COM7".to_string(),
             baud: "921600".to_string(),
             backend: Backend::Local,
@@ -510,7 +568,7 @@ mod tests {
             google_token: "must-not-leak".to_string(),
             ..SessionConfig::default()
         };
-        let cmd = build_command(Path::new("."), &cfg, &["--cli", "--watch-stdin"]);
+        let cmd = build_command(Path::new("."), &manual_cfg, &["--cli", "--watch-stdin"]);
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -518,6 +576,7 @@ mod tests {
         assert!(args.contains(&"--cli".to_string()));
         assert!(args.contains(&"--watch-stdin".to_string()));
         assert!(args.contains(&"COM7".to_string()));
+        assert!(!args.contains(&"--fallback-port".to_string()));
 
         let envs: BTreeMap<String, Option<String>> = cmd
             .get_envs()
@@ -528,6 +587,8 @@ mod tests {
                 )
             })
             .collect();
+        assert_eq!(envs.get("VOICEBRIDGE_PORT").cloned().flatten(), Some("COM7".to_string()));
+        assert_eq!(envs.get("VOICEBRIDGE_FALLBACK_PORT").cloned().flatten(), None);
         assert_eq!(
             envs.get("VOICEBRIDGE_TRANSLATION_MODEL")
                 .cloned()
@@ -538,6 +599,34 @@ mod tests {
             envs.get("GOOGLE_CLOUD_ACCESS_TOKEN").cloned().flatten(),
             None
         );
+
+        let auto_cfg = SessionConfig {
+            port_mode: PortMode::Auto,
+            port: "COM5".to_string(),
+            debug_verbose: true,
+            ..SessionConfig::default()
+        };
+        let auto_cmd = build_command(Path::new("."), &auto_cfg, &["--cli", "--watch-stdin"]);
+        let auto_args: Vec<String> = auto_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(auto_args.contains(&"auto".to_string()));
+        assert!(auto_args.contains(&"--fallback-port".to_string()));
+        assert!(auto_args.contains(&"COM5".to_string()));
+        assert!(auto_args.contains(&"--debug".to_string()));
+        let auto_envs: BTreeMap<String, Option<String>> = auto_cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(auto_envs.get("VOICEBRIDGE_DEBUG").cloned().flatten(), Some("1".to_string()));
+        assert!(!args.contains(&"--debug".to_string()));
+        assert_eq!(envs.get("VOICEBRIDGE_DEBUG").cloned().flatten(), None);
     }
 
     #[test]

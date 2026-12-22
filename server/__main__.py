@@ -8,23 +8,38 @@ import time
 from importlib.metadata import version
 from pathlib import Path
 
-from serial.tools import list_ports
-
 from .bridge import Bridge, SerialWorker, State
 from .config import Config
+from .debug_log import close_logging, log_startup_context, setup_logging
+from .ports import detect_fpga_port, list_serial_ports, resolve_port_candidates
 from .speech import Budget, Lemonade, Pipeline, SpeechError
+
+LOG = logging.getLogger(__name__)
 
 
 def ports():
-    return sorted(list_ports.comports())
+    return list_serial_ports()
 
 
 def doctor(config, pipeline):
     print(f"Python {sys.version.split()[0]} ({sys.executable})")
     print(f"pyserial {version('pyserial')}, FastAPI {version('fastapi')}, Uvicorn {version('uvicorn')}")
-    present = any(p.device.casefold() == config.port.casefold() for p in ports())
-    print(f"Serial: {config.port} @ {config.baud}, 8N1, no flow control — "
-          f"{'listed (not opened)' if present else 'not listed'}")
+    found = ports()
+    listed = {p.device.casefold() for p in found}
+    if config.port.strip().casefold() == "auto":
+        candidates, resolve_err = resolve_port_candidates("auto", fallback_port=config.fallback_port, ports=found)
+        if candidates:
+            desc = "; ".join(f"{dev} ({reason})" for dev, reason in candidates)
+            present = any(dev.casefold() in listed for dev, _ in candidates)
+            status_note = "ready (not opened)" if present else "fallback not listed"
+            print(f"Serial: auto @ {config.baud}, 8N1, no flow control — {desc} [{status_note}]")
+        else:
+            present = False
+            print(f"Serial: auto @ {config.baud}, 8N1, no flow control — {resolve_err}")
+    else:
+        present = config.port.strip().casefold() in listed
+        print(f"Serial: {config.port.strip().upper()} @ {config.baud}, 8N1, no flow control — "
+              f"{'listed (not opened)' if present else 'not listed'}")
     print(f"Pipeline: {pipeline.label}")
     if pipeline.mode == "google":
         print("Google Cloud credentials present in environment; no remote check or audio upload performed.")
@@ -91,8 +106,14 @@ def main(argv=None):
     modes.add_argument("--warmup", action="store_true", help="Preload and pin downloaded local Lemonade models and warm SAPI without opening serial")
     modes.add_argument("--ports", action="store_true", help="List serial ports without opening them")
     parser.add_argument("--no-pin", action="store_true", help="With --warmup, load models without pinning them against eviction")
+    parser.add_argument("--debug", "-v", "--verbose", dest="debug", action="store_true",
+                        help="Enable verbose debug tracing to stderr and logs/ folder")
+    parser.add_argument("--log-dir", help="Directory for debug log files (default: logs/)")
+    parser.add_argument("--log-file", help="Explicit debug log file path")
     parser.add_argument("command", nargs="?", choices=("ports",), help="Alias for --ports")
-    parser.add_argument("--port", help="Override the serial device (default COM5)")
+    parser.add_argument("--port", help="Serial device (default auto, or explicit e.g. COM5)")
+    parser.add_argument("--fallback-port", help="Optional manual COM port used if --port auto cannot connect (e.g. COM5)")
+    parser.add_argument("--auto-connect", action="store_true", help="Auto-detect the Basys 3 USB-UART port (same as --port auto)")
     parser.add_argument("--baud", type=int, help="Override the baud rate (default 921600)")
     parser.add_argument("--backend", choices=("local", "google", "mock"), default="local",
                         help="Google uploads audio/text only when explicitly selected; mock is test-only")
@@ -102,26 +123,53 @@ def main(argv=None):
     if sum((args.start or args.cli, args.doctor, args.warmup, args.ports)) > 1:
         parser.error("Choose --start/--cli, --doctor, --warmup, or --ports")
     if args.ports:
-        found = ports()
-        for p in found:
-            print(f"{p.device}\t{p.description}")
-        if not found:
-            print("No serial ports found.")
-        return 0
+        log_path = setup_logging(debug=args.debug, mode="ports", log_dir=args.log_dir, log_file=args.log_file)
+        if log_path is not None:
+            print(f"Debug log: {log_path}", file=sys.stderr)
+        try:
+            found = ports()
+            detected, reason = detect_fpga_port(found)
+            LOG.debug("Ports listed count=%d detected=%s reason=%s", len(found), detected, reason)
+            for p in found:
+                if detected and p.device.casefold() == detected.casefold():
+                    print(f"{p.device}\t{p.description}\tfpga\t{reason}")
+                else:
+                    print(f"{p.device}\t{p.description}")
+            if not found:
+                print("No serial ports found.")
+            return 0
+        finally:
+            close_logging()
     if not (args.start or args.cli or args.doctor or args.warmup):
         parser.print_help()
         return 0
+    if args.auto_connect and args.port and args.port.strip().casefold() != "auto":
+        parser.error("Cannot combine --auto-connect with an explicit --port")
+    selected_port = "auto" if args.auto_connect else args.port
+
+    mode_name = "doctor" if args.doctor else "warmup" if args.warmup else "cli" if args.cli else "start"
+    log_path = setup_logging(debug=args.debug, mode=mode_name, log_dir=args.log_dir, log_file=args.log_file)
+    if log_path is not None:
+        print(f"Debug log: {log_path}", file=sys.stderr)
 
     try:
-        config = Config.load(port=args.port, baud=args.baud)
+        config = Config.load(port=selected_port, baud=args.baud, fallback_port=args.fallback_port)
         pipeline = Pipeline(config, args.backend)
     except ValueError as exc:
+        close_logging()
         parser.error(str(exc))
+    log_startup_context(LOG, mode=mode_name, config=config, backend=args.backend, log_path=log_path)
     if args.doctor:
-        return 0 if doctor(config, pipeline) else 1
+        try:
+            ok = doctor(config, pipeline)
+            LOG.debug("Doctor completed ok=%s", ok)
+            return 0 if ok else 1
+        finally:
+            close_logging()
     if args.warmup:
         if pipeline.mode != "local":
             print(f"Warmup skipped: backend is {pipeline.mode} (local only).")
+            close_logging()
             return 0
         pin = not args.no_pin
         print(f"Preloading local models ({'pinned' if pin else 'unpinned'}) for: {pipeline.label}")
@@ -129,14 +177,16 @@ def main(argv=None):
             pipeline.preload(Budget(time.monotonic() + 180, threading.Event()),
                              report=lambda name, ms: print(f"  {name}: ready ({ms} ms)"),
                              pin=pin)
+            LOG.debug("Warmup completed pinned=%s", pin)
             return 0
         except SpeechError as exc:
+            LOG.debug("Warmup failed: %s", exc)
             print(f"Warmup failed: {exc}", file=sys.stderr)
             return 1
         finally:
             pipeline.close()
+            close_logging()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.backend == "google":
         logging.warning("GOOGLE CLOUD ENABLED: recordings and text will leave this computer.")
     elif args.backend == "mock":
@@ -189,6 +239,7 @@ def main(argv=None):
         stop.set()
         worker.join(timeout=2)
         pipeline.close()
+        close_logging()
     return 0
 
 

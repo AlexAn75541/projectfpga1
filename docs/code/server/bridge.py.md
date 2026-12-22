@@ -13,7 +13,7 @@ Owns the single serial port connection, tracks turn state across recording → i
 | `lcd_bytes(text)` | Transliterates `đ/Đ → d/D`, strips combining diacritics, limits to 192 printable ASCII bytes |
 | `State` | Thread-safe snapshot store (`phase`, `turn`, `transcript`, `output`, `timings_ms`, `error`, `frames_discarded`) |
 | `Bridge` | Pure turn state machine (testable with fake clock & launcher) |
-| `SerialWorker` | Background daemon thread opening `COM` (`921600 8N1`, no flow control) with 1 s reconnect loop |
+| `SerialWorker` | Background daemon thread resolving `auto`/fallback or manual `COM` (`921600 8N1`, no flow control) with 1 s reconnect loop |
 
 ## How It Works
 

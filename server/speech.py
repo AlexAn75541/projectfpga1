@@ -6,6 +6,7 @@ import binascii
 import contextlib
 import io
 import json
+import logging
 import os
 import ssl
 import struct
@@ -20,6 +21,8 @@ from dataclasses import dataclass
 
 import certifi
 import httpx
+
+LOG = logging.getLogger(__name__)
 
 # HTTPX's default CA bundle, loaded once instead of reopening it on every
 # local metadata call or cloud request. TLS verification remains enabled.
@@ -102,11 +105,15 @@ class Budget:
 
 
 def request(headers, budget, method, url, *, limit=MAX_JSON, **kwargs):
+    started = time.monotonic()
+
     async def exchange():
         async with client_with(headers) as client:
             async with client.stream(method, url, timeout=httpx.Timeout(budget.remaining(), connect=3),
                                      **kwargs) as reply:
                 if not 200 <= reply.status_code < 300:
+                    LOG.debug("HTTP %s %s%s -> %d (%d ms)", method, url.host, url.path, reply.status_code,
+                              round((time.monotonic() - started) * 1000))
                     raise SpeechError(f"{url.path}: HTTP {reply.status_code}")
                 result = bytearray()
                 async for chunk in reply.aiter_raw():
@@ -114,6 +121,8 @@ def request(headers, budget, method, url, *, limit=MAX_JSON, **kwargs):
                     if len(result) + len(chunk) > limit:
                         raise SpeechError(f"{url.path}: response exceeds the size limit")
                     result.extend(chunk)
+                LOG.debug("HTTP %s %s%s -> %d (%d B, %d ms)", method, url.host, url.path, reply.status_code,
+                          len(result), round((time.monotonic() - started) * 1000))
                 return bytes(result)
 
     async def cancellable():
@@ -223,7 +232,9 @@ class Lemonade:
     def require_ready(self, budget, name, feature, recipes):
         key = (name, feature)
         if key in self._verified:
+            LOG.debug("Lemonade ready cache hit: model=%s feature=%s", name, feature)
             return
+        LOG.debug("Lemonade checking readiness: model=%s feature=%s", name, feature)
         info = self.model(budget, name)
         system = self.get(budget, "/system-info")
         status = self.ready(info, system, name, feature, recipes)
@@ -232,6 +243,7 @@ class Lemonade:
         self._verified.add(key)
 
     def load_model(self, budget, name, feature, recipes, *, pinned=False):
+        started = time.monotonic()
         self.require_ready(budget, name, feature, recipes)
         body = {"model_name": name}
         if pinned:
@@ -245,6 +257,9 @@ class Lemonade:
         result = read_json(raw)
         if isinstance(result, dict) and result.get("status") not in (None, "success", "ok", "loaded", "already_loaded"):
             raise SpeechError(f"{name}: unexpected load status")
+        LOG.debug("Lemonade load_model name=%s pinned=%s status=%s ms=%d",
+                  name, pinned, result.get("status") if isinstance(result, dict) else "ok",
+                  round((time.monotonic() - started) * 1000))
         return result
 
     def transcribe(self, budget, pcm):
@@ -259,7 +274,9 @@ class Lemonade:
             self._verified.discard((config.stt_model, "transcription"))
             raise
         result = read_json(raw)
-        return text_value(result.get("text") if isinstance(result, dict) else None)
+        text = text_value(result.get("text") if isinstance(result, dict) else None)
+        LOG.debug("STT model=%s pcm_bytes=%d -> chars=%d", config.stt_model, len(pcm), len(text))
+        return text
 
     def translate(self, budget, text):
         config = self.config
@@ -286,7 +303,10 @@ class Lemonade:
             choice = result["choices"][0]
             if choice["finish_reason"] != "stop":
                 raise SpeechError("Local translation did not finish; not playing partial text")
-            return text_value(choice["message"]["content"])
+            out = text_value(choice["message"]["content"])
+            LOG.debug("Translate model=%s in_chars=%d finish=%s out_chars=%d",
+                      config.translation_model, len(text), choice["finish_reason"], len(out))
+            return out
         except (KeyError, IndexError, TypeError) as exc:
             raise SpeechError("Invalid local translation response") from exc
 
@@ -299,8 +319,10 @@ class Lemonade:
         if config.kokoro_voice:
             body["voice"] = config.kokoro_voice
         try:
-            return request(self.headers, budget, "POST", httpx.URL(self.base + "/audio/speech"),
-                           limit=MAX_WAV, json=body)
+            wav = request(self.headers, budget, "POST", httpx.URL(self.base + "/audio/speech"),
+                          limit=MAX_WAV, json=body)
+            LOG.debug("TTS engine=kokoro model=%s chars=%d -> wav_bytes=%d", config.tts_model, len(text), len(wav))
+            return wav
         except SpeechError:
             self._verified.discard((config.tts_model, "tts"))
             raise
@@ -406,6 +428,7 @@ class _SapiWorker:
             )
         except OSError as exc:
             raise SpeechError("Unable to start Windows PowerShell for SAPI") from exc
+        started = time.monotonic()
         with _watch_proc(self.proc, budget):
             ready = _read_exact(self.proc.stdout, 4)
         if len(ready) != 4 or struct.unpack("<i", ready)[0] != _SAPI_READY_MAGIC:
@@ -413,6 +436,8 @@ class _SapiWorker:
             if budget is not None:
                 budget.remaining()
             raise SpeechError("Windows SAPI failed to initialize; check the installed desktop voice")
+        LOG.debug("SAPI worker ready pid=%d voice=%r startup_ms=%d",
+                  self.proc.pid, voice, round((time.monotonic() - started) * 1000))
 
     def alive(self) -> bool:
         return self.proc.poll() is None
@@ -480,6 +505,7 @@ def sapi_wave(text, voice, budget):
                     _sapi_worker.close()
                 _sapi_worker = _SapiWorker(voice, budget=budget)
             worker = _sapi_worker
+            started = time.monotonic()
             try:
                 with _watch_proc(worker.proc, budget):
                     worker.proc.stdin.write(struct.pack("<i", len(payload)) + payload)
@@ -509,6 +535,8 @@ def sapi_wave(text, voice, budget):
                 budget.remaining()
                 raise
             budget.remaining()
+            LOG.debug("TTS engine=sapi pid=%d payload_bytes=%d -> pcm_bytes=%d ms=%d",
+                      worker.proc.pid, len(payload), len(pcm), round((time.monotonic() - started) * 1000))
             return pcm_as_wav(pcm)
 
 
@@ -596,10 +624,13 @@ class Pipeline:
         def stage(name, operation):
             budget.remaining()
             started = time.monotonic()
+            LOG.debug("Stage start: %s", name)
             publish(stage=name)
             value = operation()
             budget.remaining()
-            publish(timing=(name + "_ms", round((time.monotonic() - started) * 1000)))
+            elapsed = round((time.monotonic() - started) * 1000)
+            LOG.debug("Stage done: %s (%d ms)", name, elapsed)
+            publish(timing=(name + "_ms", elapsed))
             return value
 
         if self.mode == "mock":
@@ -611,10 +642,13 @@ class Pipeline:
         if self.mode == "google" or self.local_translation == "lemonade":
             output = stage("translation", lambda: self.engine.translate(budget, transcript))
             display = format_screen_text(transcript, output, mode=self.screen_format)
+            LOG.debug("Screen text mode=%s bytes=%d", self.screen_format, len(display))
         else:
             output = transcript
             display = ("UNTRANSLATED: " if self.local_translation == "placeholder" else "SOURCE: ") + transcript
         publish(output=output)
         audio = stage("tts", lambda: wave_to_pcm(self.engine.synthesize(budget, output)))
-        publish(timing=("pipeline_ms", round((time.monotonic() - pipeline_started) * 1000)))
+        total_ms = round((time.monotonic() - pipeline_started) * 1000)
+        LOG.debug("Pipeline complete total_ms=%d audio_bytes=%d", total_ms, len(audio))
+        publish(timing=("pipeline_ms", total_ms))
         return display, audio

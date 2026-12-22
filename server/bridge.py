@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 import serial
 
+from .ports import resolve_port_candidates
 from .protocol import Frame, Kind, Parser, MAX_PAYLOAD, READ_SIZE, encode
 from .speech import Budget, MAX_AUDIO, RATE, SpeechError
 
@@ -18,6 +19,13 @@ READ_TIMEOUT = 0.02
 WRITE_TIMEOUT = 0.25
 FRAME_TIMEOUT = 0.25
 RECORD_GAP = 0.75
+
+
+def _kind_name(kind: int) -> str:
+    try:
+        return Kind(kind).name
+    except ValueError:
+        return f"0x{kind:02X}"
 
 
 def lcd_bytes(text):
@@ -87,13 +95,26 @@ class Bridge:
         self.max_bytes = int(config.max_record_seconds * RATE) * 2
 
     def set_phase(self, phase, **fields):
+        prev = self.phase
         self.phase = phase
+        if prev != phase or fields.get("stage") or fields.get("error"):
+            LOG.debug(
+                "Phase %s -> %s turn=%s stage=%s error=%s",
+                prev,
+                phase,
+                fields.get("turn", self.turn.id if self.turn else None),
+                fields.get("stage", ""),
+                fields.get("error", ""),
+            )
         self.status.update(phase=phase, **fields)
 
-    def connect(self, send):
+    def connect(self, send, port=None):
         self.send = send
         self.last_id = None
-        self.set_phase("idle", connected=True, error="", frames_discarded=0)
+        fields = {"connected": True, "error": "", "frames_discarded": 0}
+        if port:
+            fields["port"] = port
+        self.set_phase("idle", **fields)
 
     def disconnect(self, message):
         self.clear_turn()
@@ -116,6 +137,7 @@ class Bridge:
     def receive(self, frame):
         now = self.clock()
         turn = self.turn
+        LOG.debug("RX kind=%s turn=%d seq=%d len=%d", _kind_name(frame.kind), frame.turn, frame.seq, len(frame.payload))
         if frame.kind == Kind.REC_START:
             if frame.seq or frame.payload or self.phase == "disconnected":
                 return
@@ -187,6 +209,7 @@ class Bridge:
         job = self.job = turn.job = Job(Budget(turn.rec_end + self.config.inference_timeout, threading.Event()))
         pcm = bytes(turn.recording)
         turn.recording.clear()
+        LOG.debug("Job start turn=%d pcm_bytes=%d timeout=%.1fs", turn.id, len(pcm), self.config.inference_timeout)
 
         def work():
             try:
@@ -235,6 +258,7 @@ class Bridge:
                 self.abort(value)
             else:
                 text, audio = value
+                LOG.debug("Job done turn=%d display_len=%d audio_bytes=%d", self.turn.id, len(text), len(audio))
                 if not audio or len(audio) % 2 or len(audio) > MAX_AUDIO:
                     self.abort("Invalid playback PCM")
                     break
@@ -259,48 +283,71 @@ class Bridge:
 
 
 class SerialWorker(threading.Thread):
-    def __init__(self, config, bridge, stop, open_serial=serial.Serial):
+    def __init__(self, config, bridge, stop, open_serial=serial.Serial, port_resolver=resolve_port_candidates):
         super().__init__(name="voicebridge-serial", daemon=True)
         self.config = config
         self.bridge = bridge
         self.stop = stop
         self.open_serial = open_serial
+        self.port_resolver = port_resolver
 
     def run(self):
         last_error = ""
         while not self.stop.is_set():
-            try:
-                with self.open_serial(port=self.config.port, baudrate=self.config.baud, timeout=READ_TIMEOUT,
-                                      write_timeout=WRITE_TIMEOUT, xonxoff=False, rtscts=False, dsrdtr=False) as port:
-                    port.reset_input_buffer()
-                    parser = Parser(FRAME_TIMEOUT)
+            candidates, resolve_err = self.port_resolver(
+                self.config.port, fallback_port=self.config.fallback_port
+            )
+            if not candidates:
+                self.bridge.disconnect(resolve_err)
+                if resolve_err != last_error:
+                    LOG.warning("%s; retrying", resolve_err)
+                last_error = resolve_err
+                self.stop.wait(1.0)
+                continue
 
-                    def send(frame):
-                        data = encode(frame)
-                        if port.write(data) != len(data):
-                            raise serial.SerialTimeoutException("Short serial write")
+            connected_once = False
+            attempt_error = ""
+            for target_port, reason in candidates:
+                if self.stop.is_set():
+                    break
+                try:
+                    with self.open_serial(port=target_port, baudrate=self.config.baud, timeout=READ_TIMEOUT,
+                                          write_timeout=WRITE_TIMEOUT, xonxoff=False, rtscts=False, dsrdtr=False) as port:
+                        port.reset_input_buffer()
+                        parser = Parser(FRAME_TIMEOUT)
 
-                    self.bridge.connect(send)
-                    LOG.info("Listening on %s at %d baud", self.config.port, self.config.baud)
-                    last_error = ""
-                    while not self.stop.is_set():
-                        data = port.read(min(READ_SIZE, max(1, port.in_waiting)))
-                        prior = parser.discarded
-                        frames = parser.feed(data, self.bridge.clock())
-                        if parser.discarded != prior:
-                            self.bridge.status.update(frames_discarded=parser.discarded)
-                        for frame in frames:
-                            self.bridge.receive(frame)
-                        self.bridge.tick()
-                    if self.bridge.turn:
-                        self.bridge.abort("Host stopped")
-            except (OSError, ValueError) as exc:
-                error = f"Serial {self.config.port}: {type(exc).__name__}: {exc}"
-                self.bridge.disconnect(error)
-                if error != last_error:
-                    LOG.warning("%s; reconnecting", error)
-                last_error = error
-            self.stop.wait(1.0)
+                        def send(frame):
+                            LOG.debug("TX kind=%s turn=%d seq=%d len=%d", _kind_name(frame.kind), frame.turn, frame.seq, len(frame.payload))
+                            data = encode(frame)
+                            if port.write(data) != len(data):
+                                raise serial.SerialTimeoutException("Short serial write")
+
+                        self.bridge.connect(send, port=target_port)
+                        connected_once = True
+                        LOG.info("Listening on %s at %d baud (%s)", target_port, self.config.baud, reason)
+                        last_error = ""
+                        while not self.stop.is_set():
+                            data = port.read(min(READ_SIZE, max(1, port.in_waiting)))
+                            prior = parser.discarded
+                            frames = parser.feed(data, self.bridge.clock())
+                            if parser.discarded != prior:
+                                LOG.debug("UART parser discarded +%d bytes (total=%d)", parser.discarded - prior, parser.discarded)
+                                self.bridge.status.update(frames_discarded=parser.discarded)
+                            for frame in frames:
+                                self.bridge.receive(frame)
+                            self.bridge.tick()
+                        if self.bridge.turn:
+                            self.bridge.abort("Host stopped")
+                        break
+                except (OSError, ValueError) as exc:
+                    attempt_error = f"Serial {target_port}: {type(exc).__name__}: {exc}"
+                    self.bridge.disconnect(attempt_error)
+                    if attempt_error != last_error:
+                        LOG.warning("%s (%s); trying next candidate or reconnecting", attempt_error, reason)
+            if not connected_once and attempt_error:
+                last_error = attempt_error
+            if not self.stop.is_set():
+                self.stop.wait(1.0)
         self.bridge.disconnect("Host stopped")
         if self.bridge.job:
             self.bridge.job.done.wait(0.5)  # Briefly allow cancellation to close HTTP/SAPI resources.

@@ -76,9 +76,10 @@ $env:VOICEBRIDGE_TRANSLATION = 'lemonade'
 $env:VOICEBRIDGE_TRANSLATION_MODEL = 'hy-mt3-flash-1.8b-FLM'
 $env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
 
-.\program.cmd --ports     # List serial ports (does not open COM5)
-.\program.cmd --doctor    # Check deps, Lemonade slots, and loaded/pinned models
-.\program.cmd --warmup    # Preload & pin both FLM models + warm 16 kHz SAPI (--no-pin to opt out)
+.\program.cmd --ports             # List serial ports & highlight auto-detected Basys 3
+.\program.cmd --doctor            # Check deps, auto/manual COM, Lemonade slots & pinned models
+.\program.cmd --warmup            # Preload & pin both FLM models + warm 16 kHz SAPI (--no-pin to opt out)
+.\program.cmd --cli --debug       # Verbose debug trace to stderr + gitignored logs/ folder
 ```
 
 ### 3. Run the host
@@ -87,8 +88,11 @@ $env:VOICEBRIDGE_SAPI_VOICE = 'Microsoft Zira Desktop'
 # Recommended: Native Windows Rust desktop GUI (zero HTML / WebView)
 .\gui.cmd
 
-# Or headless terminal CLI (JSON-line stream, no web server)
-.\program.cmd --cli
+# Or headless terminal CLI (auto-connects to Basys 3, falls back to --fallback-port COM5)
+.\program.cmd --cli --fallback-port COM5
+
+# Or pin an explicit COM port manually with verbose debug logging into logs/
+.\program.cmd --cli --port COM5 --debug
 ```
 
 *(Optional legacy loopback web view: `.\program.cmd --start` serves read-only status at `http://127.0.0.1:8765/`. For Google Cloud opt-in, see [server/README.md](server/README.md).)*
@@ -148,9 +152,10 @@ project_voicebridge_1/
 │   ├── basys3.xdc  basys3_legacy_ja.xdc
 │   └── tb/                   # 4 RTL simulation testbenches
 ├── server/                   # Python 3.14 serial host & speech pipeline
-│   ├── __main__.py  config.py  protocol.py  bridge.py
-│   ├── speech.py  dashboard.py  requirements.txt  .env.example
-│   └── tests/                # 23 unit tests
+│   ├── __main__.py  config.py  ports.py  debug_log.py
+│   ├── protocol.py  bridge.py  speech.py  dashboard.py
+│   ├── requirements.txt  .env.example
+│   └── tests/                # Unit tests (ports, debug_log, bridge, protocol, speech, dashboard)
 ├── gui/                      # Native Rust 2024 GUI (Slint 1.19 + Material 3, no HTML)
 │   ├── Cargo.toml  build.rs  README.md
 │   ├── ui/main.slint         # Material Design 3 declarative layout

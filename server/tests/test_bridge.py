@@ -26,7 +26,7 @@ class BridgeTests(unittest.TestCase):
         self.now = 1.0
         self.pending = []
         self.sent = []
-        self.config = replace(Config(), inference_timeout=2)
+        self.config = replace(Config(), port="COM5", inference_timeout=2)
         self.pipeline = FakePipeline()
         self.state = State(self.config, "fake")
         self.bridge = Bridge(self.config, self.pipeline, self.state, lambda: self.now, self.pending.append)
@@ -235,3 +235,73 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(opens[0]["rtscts"])
         self.assertEqual(final, ["recording"])
         self.assertEqual(self.bridge.phase, "disconnected")
+
+    def test_serial_worker_autoconnect_and_fallback_port(self):
+        class Stop(threading.Event):
+            def wait(self, timeout=None):
+                return self.is_set()
+
+        class FakePort:
+            in_waiting = 0
+
+            def __init__(self, on_read):
+                self.on_read = on_read
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def reset_input_buffer(self):
+                pass
+
+            def read(self, _size):
+                self.on_read()
+                return b""
+
+            def write(self, data):
+                return len(data)
+
+        # Case 1: Auto-connect opens detected COM7 and updates State["port"].
+        stop1 = Stop()
+        opened1 = []
+        state1 = State(Config(), "fake")
+        bridge1 = Bridge(Config(), self.pipeline, state1, lambda: self.now, self.pending.append)
+
+        def open1(**kwargs):
+            opened1.append(kwargs["port"])
+            return FakePort(stop1.set)
+
+        SerialWorker(
+            Config(),
+            bridge1,
+            stop1,
+            open1,
+            port_resolver=lambda cfg, fallback_port="": ([("COM7", "auto-detected"), ("COM5", "fallback")], ""),
+        ).run()
+        self.assertEqual(opened1, ["COM7"])
+        self.assertEqual(state1.snapshot()["port"], "COM7")
+
+        # Case 2: Auto-detected COM7 fails to open -> immediately falls back to COM5.
+        stop2 = Stop()
+        opened2 = []
+        cfg2 = replace(Config(), port="auto", fallback_port="COM5")
+        state2 = State(cfg2, "fake")
+        bridge2 = Bridge(cfg2, self.pipeline, state2, lambda: self.now, self.pending.append)
+
+        def open2(**kwargs):
+            opened2.append(kwargs["port"])
+            if kwargs["port"] == "COM7":
+                raise serial.SerialException("busy")
+            return FakePort(stop2.set)
+
+        SerialWorker(
+            cfg2,
+            bridge2,
+            stop2,
+            open2,
+            port_resolver=lambda cfg, fallback_port="": ([("COM7", "auto-detected"), ("COM5", "fallback")], ""),
+        ).run()
+        self.assertEqual(opened2, ["COM7", "COM5"])
+        self.assertEqual(state2.snapshot()["port"], "COM5")
