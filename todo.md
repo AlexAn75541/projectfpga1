@@ -1,0 +1,23 @@
+# VoiceBridge completion checklist
+
+Use [AGENTS.md](AGENTS.md) for the current handoff. Check an item only after its verification passes. Keep live-hardware results separate from simulation and compilation.
+
+## FPGA, host, and documentation
+
+- [x] Lock UART protocol, pin-profile design, and Windows/Vivado tool paths.
+- [x] Pass standalone native XSim audio and LCD benches and Windows Python protocol tests.
+- [x] Implement integrated Basys 3 recording, bounded UART turns, PTT/Auto-VAD, playback, LCD, and both pin profiles.
+- [x] Implement the Windows launcher, FLM Whisper, labeled placeholder, local TTS, opt-in FLM translation and Google, and local dashboard.
+- [x] Validate Windows launcher diagnostics and 21 host tests without opening the board port or using cloud credentials.
+- [x] Pass all four RTL benches with Windows XSim and local Linux Icarus.
+- [x] Generate JC bitstream and confirm worst setup +0.613 ns, worst hold +0.044 ns, and zero DRC errors at bitgen.
+- [ ] Generate legacy-JA bitstream and verify routed timing and DRC.
+- [x] Document exact wiring, start/debug, model provisioning, Vivado build, and test instructions.
+
+## Live validation and publication
+
+- [ ] Confirm the chosen physical pinout; program and exercise the Basys 3 (record/play, LCD, PTT/Auto, and recovery).
+- [x] Smoke-test real FLM Whisper, FLM chat translation and SAPI WAV-to-PCM on Windows using ignored synthetic audio. Warm run: 4.32 s on the host; the transcript was not fully accurate. No live or contest result implied.
+- [ ] Verify live Vietnamese recognition and English output, and record five end-of-speech to audible-onset measurements. Average target: ≤3 s.
+- [x] Check staged files for credential patterns, recordings, and generated/legacy artifacts.
+- [ ] Confirm private GitHub destination, publish reviewed sources, and verify hosted CI. Run Windows Vivado CI only on a trusted dedicated runner.

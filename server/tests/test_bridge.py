@@ -1,0 +1,237 @@
+import threading
+import unittest
+from collections import deque
+from dataclasses import replace
+
+import serial
+
+from server.bridge import Bridge, SerialWorker, State, lcd_bytes
+from server.config import Config
+from server.protocol import Frame, Kind, encode, READ_SIZE
+
+
+class FakePipeline:
+    def __init__(self):
+        self.captures = []
+        self.audio = b"\x12\x34" * 800
+
+    def run(self, pcm, budget, publish):
+        self.captures.append((pcm, budget.cancelled.is_set()))
+        publish(transcript="Tiếng Việt <b>", output="Tiếng Việt")
+        return "Tiếng Việt", self.audio
+
+
+class BridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 1.0
+        self.pending = []
+        self.sent = []
+        self.config = replace(Config(), inference_timeout=2)
+        self.pipeline = FakePipeline()
+        self.state = State(self.config, "fake")
+        self.bridge = Bridge(self.config, self.pipeline, self.state, lambda: self.now, self.pending.append)
+        self.bridge.connect(self.sent.append)
+
+    def receive(self, kind, seq=0, payload=b"", turn=42):
+        self.bridge.receive(Frame(kind, turn, seq, payload))
+
+    def record(self):
+        self.receive(Kind.REC_START)
+        self.receive(Kind.REC_PCM, 1, b"\x01\x02")
+        self.receive(Kind.REC_PCM, 1, b"\x03\x04")  # stale duplicate
+        self.receive(Kind.REC_PCM, 2, b"\x05\x06", turn=41)
+        self.receive(Kind.REC_END, 2)
+        self.assertEqual(self.bridge.phase, "inference")
+
+    def test_complete_with_stale_frames_and_long_playback(self):
+        self.record()
+        self.receive(Kind.ACK, 1)
+        self.receive(Kind.REC_START, turn=41)
+        self.bridge.tick()
+        self.assertEqual(self.sent, [])
+        self.pending.pop()()
+        self.bridge.tick()
+        self.assertEqual(self.pipeline.captures, [(b"\x01\x02", False)])
+        self.assertEqual(self.sent[:2], [Frame(Kind.LCD_TEXT, 42, 0, b"Tieng Viet"),
+                                         Frame(Kind.PLAY_PCM, 42, 1, self.pipeline.audio[:512])])
+        for turn, seq, payload in [(41, 1, b""), (42, 9, b""), (42, 1, b"!")]:
+            self.receive(Kind.ACK, seq, payload, turn)
+            self.bridge.tick()
+            self.assertEqual(len(self.sent), 2)
+        self.receive(Kind.PLAY_STARTED)  # invalid before 512 samples are sent
+        for seq in (1, 2, 3, 4):
+            self.now += 0.01
+            self.receive(Kind.ACK, seq)
+            self.bridge.tick()
+            if seq == 1:
+                self.receive(Kind.PLAY_STARTED)
+            self.assertEqual(self.sent[-1].seq, seq + 1)
+        self.assertEqual(self.sent[-1], Frame(Kind.PLAY_END, 42, 5))
+        self.assertEqual(b"".join(f.payload for f in self.sent if f.kind == Kind.PLAY_PCM), self.pipeline.audio)
+        self.receive(Kind.ACK, 5)
+        status = self.state.snapshot()
+        self.assertEqual(status["phase"], "draining")
+        self.assertEqual(status["transcript"], "Tiếng Việt <b>")
+        self.assertEqual(status["timings_ms"]["rec_end_to_play_started_ms"], 10)
+        self.receive(Kind.REC_START)  # followed by actual next turn
+        self.assertEqual(self.bridge.phase, "draining")
+        self.receive(Kind.REC_START, turn=43)
+        self.assertEqual(self.bridge.phase, "recording")
+
+    def test_short_play_started_after_end_ack(self):
+        self.pipeline.audio = b"\x00\x00" * 80
+        self.record()
+        self.pending.pop()()
+        self.bridge.tick()
+        self.receive(Kind.ACK, 1)
+        self.bridge.tick()
+        self.assertEqual(self.sent[-1], Frame(Kind.PLAY_END, 42, 2))
+        self.receive(Kind.ACK, 2)
+        self.now += 0.02
+        self.receive(Kind.PLAY_STARTED)
+        self.assertIn("rec_end_to_play_started_ms", self.state.snapshot()["timings_ms"])
+        self.now += 1
+        self.bridge.tick()
+        self.assertEqual(self.bridge.phase, "idle")
+
+    def test_same_id_start_after_rec_end_retires_inference(self):
+        self.record()
+        self.receive(Kind.REC_START)
+        self.assertEqual(self.bridge.phase, "recording")
+        self.receive(Kind.REC_PCM, 1, b"\x12\x34")
+        self.receive(Kind.REC_END, 2)
+        self.assertEqual(self.bridge.phase, "inference")
+        self.assertEqual(len(self.pending), 1)
+        self.pending.pop()()
+        self.bridge.tick()
+        self.assertTrue(self.pipeline.captures[-1][1])
+        self.assertEqual(self.sent, [])
+        self.pending.pop()()
+        self.bridge.tick()
+        self.assertEqual(self.pipeline.captures[-1], (b"\x12\x34", False))
+        self.assertEqual(self.bridge.phase, "playing")
+
+    def test_new_turn_after_lost_play_end_ack(self):
+        self.pipeline.audio = b"\0\0" * 80
+        self.record()
+        self.pending.pop()()
+        self.bridge.tick()
+        self.receive(Kind.ACK, 1)
+        self.bridge.tick()
+        self.assertEqual(self.sent[-1], Frame(Kind.PLAY_END, 42, 2))
+        self.receive(Kind.REC_START, turn=43)
+        self.receive(Kind.ACK, 2)  # old turn's late final ACK
+        self.bridge.tick()
+        self.assertEqual(self.bridge.phase, "recording")
+        self.assertEqual(len(self.sent), 3)
+
+    def test_sustained_25ms_ack_cadence(self):
+        self.pipeline.audio = b"\0\0" * (20 * 16000)
+        self.record()
+        self.pending.pop()()
+        self.bridge.tick()
+        for seq in range(1, 1252):
+            self.now += 0.025
+            self.receive(Kind.ACK, seq)
+            self.bridge.tick()
+        self.assertEqual(self.sent[-1], Frame(Kind.PLAY_END, 42, 1251))
+        self.assertEqual(self.bridge.phase, "draining")
+
+    def test_ack_timeout_never_retries_even_when_late_ack_arrives(self):
+        self.record()
+        self.pending.pop()()
+        self.bridge.tick()
+        self.now += 1.01
+        self.receive(Kind.ACK, 1)
+        self.bridge.tick()
+        self.assertEqual([f.kind for f in self.sent], [Kind.LCD_TEXT, Kind.PLAY_PCM, Kind.ABORT])
+        self.assertEqual(self.sent[-1], Frame(Kind.ABORT, 42, 0))
+        self.assertIn("ACK timed out", self.state.snapshot()["error"])
+
+    def test_rejects_bad_recording_and_expires_missing_end(self):
+        for turn, seq, payload in [(42, 2, b"\0\0"), (43, 1, b"\x01"), (44, 1, b"")]:
+            self.receive(Kind.REC_START, turn=turn)
+            self.receive(Kind.REC_PCM, seq, payload, turn)
+            self.assertEqual(self.sent[-1], Frame(Kind.ABORT, turn, 0))
+        self.receive(Kind.REC_START, turn=45)
+        self.now += 0.76
+        self.bridge.tick()
+        self.assertEqual(self.sent[-1], Frame(Kind.ABORT, 45, 0))
+        self.assertEqual(self.pending, [])
+
+    def test_inference_timeout_fault_and_disconnect_drop_late_result(self):
+        for action in ("timeout", "local fault", "disconnect"):
+            with self.subTest(action=action):
+                self.bridge.connect(self.sent.append)
+                self.sent.clear()
+                self.record()
+                if action == "timeout":
+                    self.now += 2.01
+                elif action == "local fault":
+                    self.receive(Kind.ERROR, payload=b"\x03")
+                else:
+                    self.bridge.disconnect("unplugged")
+                self.bridge.tick()
+                self.pending.pop()()
+                self.bridge.tick()
+                self.assertTrue(self.pipeline.captures[-1][1])
+                self.assertEqual(self.sent, [Frame(Kind.ABORT, 42, 0)] if action == "timeout" else [])
+                self.assertEqual(self.state.snapshot()["transcript"], "")
+
+    def test_lcd_is_limited_printable_ascii(self):
+        self.assertEqual(lcd_bytes("Điện\n thoại \x00 東京"), b"Dien thoai ? ??")
+        self.assertEqual(len(lcd_bytes("x" * 200)), 192)
+
+    def test_reconnect_discards_partial_frames_and_reopens_same_turn_id(self):
+        class Stop(threading.Event):
+            def wait(self, timeout=None):
+                return self.is_set()  # No delay between fake reconnects.
+
+        stop = Stop()
+        opens = []
+        reset_count = []
+        reads = []
+        payloads = deque([encode(Frame(Kind.REC_START, 1, 0)) + b"\xa5\x5a\x02", None,
+                          b"\x01\x01\x00" + encode(Frame(Kind.REC_START, 1, 0)), None])
+        bridge = self.bridge
+
+        class Port:
+            in_waiting = 100_000
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def reset_input_buffer(self):
+                reset_count.append(1)
+
+            def read(self, size):
+                reads.append(size)
+                item = payloads.popleft()
+                if item is None:
+                    if len(opens) == 1:
+                        raise serial.SerialException("unplugged")
+                    self_phase = bridge.phase
+                    stop.set()
+                    final.append(self_phase)
+                    return b""
+                return item
+
+            def write(self, data):
+                return len(data)
+
+        final = []
+
+        def open_serial(**kwargs):
+            opens.append(kwargs)
+            return Port()
+
+        SerialWorker(self.config, self.bridge, stop, open_serial).run()
+        self.assertEqual(len(reset_count), 2)
+        self.assertTrue(all(n <= READ_SIZE for n in reads))
+        self.assertEqual(opens[0]["baudrate"], 921600)
+        self.assertFalse(opens[0]["rtscts"])
+        self.assertEqual(final, ["recording"])
+        self.assertEqual(self.bridge.phase, "disconnected")

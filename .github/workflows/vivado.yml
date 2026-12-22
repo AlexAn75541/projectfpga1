@@ -1,0 +1,44 @@
+name: Windows Vivado validation
+
+# Trusted main-branch code only. Never run PR code on the workstation.
+on:
+  workflow_dispatch:
+    inputs:
+      wiring:
+        description: Pinout to build
+        type: choice
+        options: [jc, legacy-ja]
+        default: jc
+
+permissions:
+  contents: read
+
+jobs:
+  vivado:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, vivado]
+    environment: vivado-build
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run XSim
+        shell: powershell
+        run: .\scripts\sim.ps1
+      - name: Synthesize, route, check timing and generate bitstream
+        shell: powershell
+        env:
+          VOICEBRIDGE_WIRING: ${{ inputs.wiring }}
+        run: .\scripts\build.ps1 -Stage bitstream -Wiring $env:VOICEBRIDGE_WIRING
+      - name: Retain reports and bitstream
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicebridge-${{ inputs.wiring }}
+          path: |
+            build/vivado-*/*.bit
+            build/vivado-*/*.rpt
+            build/vivado-*/build.log
+            build/xsim/tb_*.log
+          if-no-files-found: error
+          retention-days: 7

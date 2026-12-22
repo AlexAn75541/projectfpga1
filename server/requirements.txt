@@ -1,0 +1,6 @@
+certifi>=2025.11.12
+fastapi>=0.128,<1
+httpx>=0.28,<1
+pyserial>=3.5,<4
+python-dotenv>=1.2,<2
+uvicorn>=0.40,<1
