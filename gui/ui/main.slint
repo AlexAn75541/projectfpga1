@@ -222,15 +222,15 @@ export component MainWindow inherits MaterialWindow {
     in_out property <string> translation_model: "hy-mt3-flash-1.8b-FLM";
     in_out property <int> tts_index: 0; // 0=sapi, 1=kokoro
     in_out property <string> voice_text: "Microsoft Zira Desktop";
-    in_out property <bool> debug_verbose: false;
+    in_out property <bool> debug_verbose: true;
     in_out property <string> google_token: "";
     in_out property <string> google_quota_project: "";
 
     // Live output
     in property <string> error_text: "";
-    in property <string> transcript_text: "Waiting for Vietnamese speech from Basys 3…";
+    in property <string> transcript_text: "";
     in property <bool> has_transcript: false;
-    in property <string> output_text: "Translated English output will appear here.";
+    in property <string> output_text: "";
     in property <bool> has_output: false;
     in property <[TimingMetric]> metrics: [];
     in property <[TurnItem]> history_items: [];
@@ -248,6 +248,7 @@ export component MainWindow inherits MaterialWindow {
     callback toggle_session();
     callback clear_history();
     callback clear_logs();
+    callback dismiss_error();
     callback port_selected(index: int);
     callback backend_changed(index: int);
     callback tts_changed(index: int);
@@ -826,7 +827,7 @@ export component MainWindow inherits MaterialWindow {
                             }
                         }
 
-                        // Error Banner
+                        // Error Banner (dismissible)
                         if root.error_text != "" : Rectangle {
                             border_radius: 12px;
                             background: MaterialPalette.error_container;
@@ -835,15 +836,31 @@ export component MainWindow inherits MaterialWindow {
 
                             HorizontalLayout {
                                 padding_left: 16px;
-                                padding_right: 16px;
-                                padding_top: 10px;
-                                padding_bottom: 10px;
+                                padding_right: 8px;
+                                padding_top: 6px;
+                                padding_bottom: 6px;
+                                spacing: 12px;
 
-                                MaterialText {
-                                    text: "Error: " + root.error_text;
-                                    style: MaterialTypography.body_medium;
-                                    color: MaterialPalette.on_error_container;
-                                    wrap: word_wrap;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal_stretch: 1;
+
+                                    MaterialText {
+                                        text: "Error: " + root.error_text;
+                                        style: MaterialTypography.body_medium;
+                                        color: MaterialPalette.on_error_container;
+                                        wrap: word_wrap;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal_stretch: 0;
+
+                                    TextButton {
+                                        text: "Dismiss";
+                                        clicked => { root.dismiss_error(); }
+                                    }
                                 }
                             }
                         }
@@ -856,7 +873,11 @@ export component MainWindow inherits MaterialWindow {
                                 eyebrow: root.direction_index == 0
                                     ? "VIETNAMESE INPUT · INMP441 MIC"
                                     : "ENGLISH INPUT · INMP441 MIC";
-                                body_text: root.transcript_text;
+                                body_text: root.has_transcript
+                                    ? root.transcript_text
+                                    : (root.direction_index == 0
+                                        ? "Waiting for Vietnamese speech from Basys 3…"
+                                        : "Waiting for English speech from Basys 3…");
                                 has_content: root.has_transcript;
                                 accented: false;
                             }
@@ -865,7 +886,11 @@ export component MainWindow inherits MaterialWindow {
                                 eyebrow: root.direction_index == 0
                                     ? "ENGLISH OUTPUT · MAX98357A + LCD"
                                     : "VIETNAMESE OUTPUT · MAX98357A + LCD";
-                                body_text: root.output_text;
+                                body_text: root.has_output
+                                    ? root.output_text
+                                    : (root.direction_index == 0
+                                        ? "Translated English output will appear here."
+                                        : "Translated Vietnamese output will appear here.");
                                 has_content: root.has_output;
                                 accented: true;
                             }

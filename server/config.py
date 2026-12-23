@@ -61,7 +61,7 @@ class Config:
     stt_model: str = "whisper-v3-turbo-FLM"
     tts_model: str = "kokoro-v1"
     tts: str = "sapi"
-    kokoro_voice: str = ""
+    kokoro_voice: str = "af_heart"
     sapi_voice: str = ""
     translation: str = "lemonade"
     translation_model: str = "hy-mt3-flash-1.8b-FLM"

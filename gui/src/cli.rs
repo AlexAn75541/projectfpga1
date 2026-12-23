@@ -290,7 +290,7 @@ impl Default for SessionConfig {
             translation_model: "hy-mt3-flash-1.8b-FLM".to_string(),
             tts: TtsEngine::Sapi,
             voice: "Microsoft Zira Desktop".to_string(),
-            debug_verbose: false,
+            debug_verbose: true,
             google_token: String::new(),
             google_quota_project: String::new(),
         }
@@ -388,7 +388,7 @@ pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> C
     let mut cmd = Command::new(program);
     cmd.current_dir(root)
         .args(prefix)
-        .args(["-X", "utf8", "-B", "-m", "server"])
+        .args(["-X", "utf8", "-u", "-B", "-m", "server"])
         .args(extra_args);
 
     let port = cfg.port.trim();
@@ -532,18 +532,87 @@ where
     });
 }
 
+fn spawn_stream_one_shot<F>(
+    mut cmd: Command,
+    kind: OneShotKind,
+    emit: F,
+) where
+    F: Fn(CliEvent) + Send + Sync + 'static,
+{
+    let emit = std::sync::Arc::new(emit);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            emit(CliEvent::OneShotDone {
+                kind,
+                success: false,
+                output: format!("Failed to start {} command: {err}", kind.label()),
+            });
+            return;
+        }
+    };
+
+    let stdout_handle = child.stdout.take().map(|out| {
+        let emit_out = std::sync::Arc::clone(&emit);
+        let capture = kind == OneShotKind::Ports;
+        thread::spawn(move || {
+            let mut buf = String::new();
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if capture {
+                    if !buf.is_empty() {
+                        buf.push('\n');
+                    }
+                    buf.push_str(&line);
+                }
+                if !line.trim().is_empty() {
+                    emit_out(CliEvent::Log(line));
+                }
+            }
+            buf
+        })
+    });
+
+    let stderr_handle = child.stderr.take().map(|err| {
+        let emit_err = std::sync::Arc::clone(&emit);
+        thread::spawn(move || {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                if !line.trim().is_empty() {
+                    emit_err(CliEvent::Log(line));
+                }
+            }
+        })
+    });
+
+    let captured = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+    let success = child.wait().is_ok_and(|s| s.success());
+    if kind == OneShotKind::Ports && success {
+        emit(CliEvent::Ports(parse_ports(&captured)));
+    }
+    emit(CliEvent::OneShotDone {
+        kind,
+        success,
+        output: String::new(),
+    });
+}
+
 pub fn run_one_shot<F>(root: PathBuf, cfg: SessionConfig, kind: OneShotKind, emit: F)
 where
     F: Fn(CliEvent) + Send + Sync + 'static,
 {
     thread::spawn(move || {
-        let mut cmd = match kind {
+        let cmd = match kind {
             OneShotKind::Ports => {
                 let (program, prefix) = resolve_python(&root);
                 let mut c = Command::new(program);
                 c.current_dir(&root)
                     .args(prefix)
-                    .args(["-X", "utf8", "-B", "-m", "server", "--ports"]);
+                    .args(["-X", "utf8", "-u", "-B", "-m", "server", "--ports"]);
                 if cfg.debug_verbose {
                     c.arg("--debug").env("PROJECTFPGA1_DEBUG", "1");
                 }
@@ -560,35 +629,7 @@ where
                 build_command(&root, &cfg, &["--unload-model", target.as_cli_str()])
             }
         };
-
-        match cmd.output() {
-            Ok(out) => {
-                let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                if !stderr.trim().is_empty() {
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        text.push('\n');
-                    }
-                    text.push_str(stderr.trim_end());
-                }
-                let success = out.status.success();
-                if kind == OneShotKind::Ports && success {
-                    emit(CliEvent::Ports(parse_ports(&text)));
-                }
-                emit(CliEvent::OneShotDone {
-                    kind,
-                    success,
-                    output: text.trim_end().to_string(),
-                });
-            }
-            Err(err) => {
-                emit(CliEvent::OneShotDone {
-                    kind,
-                    success: false,
-                    output: format!("Failed to start {} command: {err}", kind.label()),
-                });
-            }
-        }
+        spawn_stream_one_shot(cmd, kind, emit);
     });
 }
 
@@ -729,6 +770,7 @@ mod tests {
             backend: Backend::Local,
             direction: Direction::EnToVi,
             lemonade_startup: LemonadeStartup::AsIs,
+            debug_verbose: false,
             google_token: "must-not-leak".to_string(),
             ..SessionConfig::default()
         };

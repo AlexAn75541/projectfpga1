@@ -41,6 +41,7 @@ struct AppState {
     session: Option<LiveSession>,
     history: VecDeque<TurnItem>,
     last_turn_key: Option<(u32, String)>,
+    dismissed_error: String,
     logs: VecDeque<String>,
 }
 
@@ -60,6 +61,7 @@ impl AppState {
             session: None,
             history: VecDeque::new(),
             last_turn_key: None,
+            dismissed_error: String::new(),
             logs,
         }
     }
@@ -181,16 +183,19 @@ fn apply_snapshot(win: &MainWindow, state: &mut AppState, snap: &StateSnapshot) 
         "Discards: {}",
         snap.frames_discarded
     )));
-    win.set_error_text(SharedString::from(snap.error.as_str()));
+    if snap.error.is_empty() {
+        state.dismissed_error.clear();
+        win.set_error_text(SharedString::default());
+    } else if snap.error == state.dismissed_error {
+        win.set_error_text(SharedString::default());
+    } else {
+        state.dismissed_error.clear();
+        win.set_error_text(SharedString::from(snap.error.as_str()));
+    }
 
     if snap.transcript.is_empty() {
         win.set_has_transcript(false);
-        let placeholder = if Direction::from_index(win.get_direction_index()) == Direction::EnToVi {
-            "Waiting for English speech from Basys 3…"
-        } else {
-            "Waiting for Vietnamese speech from Basys 3…"
-        };
-        win.set_transcript_text(SharedString::from(placeholder));
+        win.set_transcript_text(SharedString::default());
     } else {
         win.set_has_transcript(true);
         win.set_transcript_text(SharedString::from(snap.transcript.as_str()));
@@ -198,12 +203,7 @@ fn apply_snapshot(win: &MainWindow, state: &mut AppState, snap: &StateSnapshot) 
 
     if snap.output.is_empty() {
         win.set_has_output(false);
-        let placeholder = if Direction::from_index(win.get_direction_index()) == Direction::EnToVi {
-            "Translated Vietnamese output will appear here."
-        } else {
-            "Translated English output will appear here."
-        };
-        win.set_output_text(SharedString::from(placeholder));
+        win.set_output_text(SharedString::default());
     } else {
         win.set_has_output(true);
         win.set_output_text(SharedString::from(snap.output.as_str()));
@@ -439,7 +439,12 @@ fn launch_one_shot(
             return;
         };
         st.busy = Some(kind);
-        st.push_log(format!("Running --{}…", kind.label().to_ascii_lowercase()));
+        let dbg_note = if win.get_debug_verbose() {
+            " [--debug]"
+        } else {
+            ""
+        };
+        st.push_log(format!("=== {} {dbg_note} ===", kind.label()));
         win.set_tool_busy(true);
         win.set_busy_label(SharedString::from(format!("Running {}…", kind.label())));
         win.set_progress_indeterminate(true);
@@ -648,6 +653,29 @@ fn wire_callbacks(
             st.borrow_mut().logs.clear();
             if let Some(w) = weak.upgrade() {
                 w.set_log_text(SharedString::default());
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_tts_changed(move |idx| {
+            if let Some(w) = weak.upgrade() {
+                let cur = w.get_voice_text().to_string();
+                if idx == 1 && (cur.is_empty() || cur == "Microsoft Zira Desktop") {
+                    w.set_voice_text(SharedString::from("af_heart"));
+                } else if idx == 0 && (cur.is_empty() || cur == "af_heart") {
+                    w.set_voice_text(SharedString::from("Microsoft Zira Desktop"));
+                }
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = Rc::clone(state);
+        win.on_dismiss_error(move || {
+            if let Some(w) = weak.upgrade() {
+                st.borrow_mut().dismissed_error = w.get_error_text().to_string();
+                w.set_error_text(SharedString::default());
             }
         });
     }
