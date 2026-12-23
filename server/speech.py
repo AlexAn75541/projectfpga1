@@ -39,10 +39,10 @@ class SpeechError(Exception):
     pass
 
 
-def pcm_as_wav(pcm: bytes) -> bytes:
+def pcm_as_wav(pcm: bytes, rate: int = RATE) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as out:
-        out.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+        out.setparams((1, 2, rate, 0, "NONE", "not compressed"))
         out.writeframes(pcm)
     return buf.getvalue()
 
@@ -393,14 +393,18 @@ class Lemonade:
         if config.tts == "sapi":
             return sapi_wave(text, config.sapi_voice, budget)
         self._ensure_loaded(budget, config.tts_model, "tts", {"kokoro"})
-        body = {"model": config.tts_model, "input": text, "response_format": "wav"}
+        body = {"model": config.tts_model, "input": text, "response_format": "pcm"}
         if config.kokoro_voice:
             body["voice"] = config.kokoro_voice
         try:
-            wav = request(self.headers, budget, "POST", httpx.URL(self.base + "/audio/speech"),
+            raw = request(self.headers, budget, "POST", httpx.URL(self.base + "/audio/speech"),
                           limit=MAX_WAV, json=body)
-            LOG.debug("TTS engine=kokoro model=%s chars=%d -> wav_bytes=%d", config.tts_model, len(text), len(wav))
-            return wav
+            LOG.debug("TTS engine=kokoro model=%s chars=%d -> pcm_bytes=%d", config.tts_model, len(text), len(raw))
+            if raw[:4] == b"RIFF":
+                return raw
+            if not raw or len(raw) % 2:
+                raise SpeechError("Invalid raw PCM response from Kokoro TTS")
+            return pcm_as_wav(raw, rate=24000)
         except SpeechError:
             self._verified.pop((config.tts_model, "tts"), None)
             self._loaded.discard((config.tts_model, "tts"))

@@ -241,6 +241,7 @@ export component MainWindow inherits MaterialWindow {
     callback auto_connect_scan();
     callback run_doctor();
     callback run_warmup();
+    callback cancel_operation();
     callback load_all_models();
     callback unload_all_models();
     callback toggle_stt_model();
@@ -812,11 +813,43 @@ export component MainWindow inherits MaterialWindow {
 
                             Rectangle { horizontal_stretch: 1; }
 
-                            if root.tool_busy : MaterialText {
-                                text: root.busy_label;
-                                style: MaterialTypography.label_medium;
-                                color: MaterialPalette.tertiary;
-                                vertical_alignment: center;
+                            if root.tool_busy : HorizontalLayout {
+                                spacing: 8px;
+
+                                MaterialText {
+                                    text: root.busy_label;
+                                    style: MaterialTypography.label_medium;
+                                    color: MaterialPalette.tertiary;
+                                    vertical_alignment: center;
+                                }
+
+                                cancel_btn := Rectangle {
+                                    height: 28px;
+                                    border_radius: 14px;
+                                    background: cancel_touch.has_hover
+                                        ? MaterialPalette.error.with_alpha(28%)
+                                        : MaterialPalette.error_container;
+                                    border_width: 1px;
+                                    border_color: MaterialPalette.error.with_alpha(65%);
+
+                                    HorizontalLayout {
+                                        padding_left: 12px;
+                                        padding_right: 12px;
+                                        alignment: center;
+
+                                        MaterialText {
+                                            text: "Cancel";
+                                            style: MaterialTypography.label_medium;
+                                            color: MaterialPalette.on_error_container;
+                                            vertical_alignment: center;
+                                        }
+                                    }
+
+                                    cancel_touch := TouchArea {
+                                        mouse_cursor: MouseCursor.pointer;
+                                        clicked => { root.cancel_operation(); }
+                                    }
+                                }
                             }
 
                             MaterialText {

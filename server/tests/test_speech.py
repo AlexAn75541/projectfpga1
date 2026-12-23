@@ -69,15 +69,15 @@ class SpeechTests(unittest.TestCase):
                 return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": "Vietnamese"}}]})
             if req.url.path.endswith("/audio/speech"):
                 self.assertEqual(json.loads(req.content), {"model": "kokoro-v1", "input": "Vietnamese",
-                                                          "response_format": "wav", "voice": "af_sky"})
-                return httpx.Response(200, content=pcm_as_wav(b"\x03\x04"))
+                                                          "response_format": "pcm", "voice": "af_sky"})
+                return httpx.Response(200, content=b"\x03\x04\x05\x06\x07\x08")
             self.fail(f"Unexpected request: {req.url.path}")
 
         config = replace(Config(), tts="kokoro", kokoro_voice="af_sky", lemonade_startup="asis")
         updates = []
         with self.run_with_transport(handler):
             result = Pipeline(config, "local").run(b"\x01\x02", budget(), lambda **x: updates.append(x))
-        self.assertEqual(result, ("IN: Tieng Viet | OUT: Vietnamese", b"\x03\x04"))
+        self.assertEqual(result, ("IN: Tieng Viet | OUT: Vietnamese", b"\xae\x04[\x07"))
         self.assertIn({"stage": "translation"}, updates)
         self.assertTrue(any(u.get("timing", (None,))[0] == "pipeline_ms" for u in updates))
         self.assertEqual([path for method, path in calls if method == "POST"],

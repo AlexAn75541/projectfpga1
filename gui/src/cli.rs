@@ -4,6 +4,8 @@ use std::fmt;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -297,6 +299,41 @@ impl Default for SessionConfig {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct CancelHandle {
+    cancelled: Arc<AtomicBool>,
+    pid: Arc<Mutex<Option<u32>>>,
+}
+
+impl CancelHandle {
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn set_pid(&self, pid: Option<u32>) {
+        if let Ok(mut guard) = self.pid.lock() {
+            *guard = pid;
+        }
+    }
+
+    pub fn cancel(&self) -> Option<u32> {
+        self.cancelled.store(true, Ordering::SeqCst);
+        let pid = self.pid.lock().ok().and_then(|guard| *guard);
+        #[cfg(windows)]
+        if let Some(pid) = pid {
+            let mut kill = Command::new("taskkill");
+            kill.args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
+            let _ = kill.spawn();
+        }
+        pid
+    }
+}
+
 #[derive(Debug)]
 pub enum CliEvent {
     Ports(Vec<PortEntry>),
@@ -304,6 +341,9 @@ pub enum CliEvent {
     OneShotDone {
         kind: OneShotKind,
         success: bool,
+        cancelled: bool,
+        exit_code: Option<i32>,
+        elapsed_ms: u64,
         output: String,
     },
     Snapshot(Box<StateSnapshot>),
@@ -532,29 +572,62 @@ where
     });
 }
 
-fn spawn_stream_one_shot<F>(
-    mut cmd: Command,
-    kind: OneShotKind,
-    emit: F,
-) where
+fn format_command(cmd: &Command) -> String {
+    let mut parts = Vec::new();
+    let prog = cmd.get_program().to_string_lossy();
+    if prog.contains(' ') {
+        parts.push(format!("\"{prog}\""));
+    } else {
+        parts.push(prog.into_owned());
+    }
+    for arg in cmd.get_args() {
+        let s = arg.to_string_lossy();
+        if s.contains(' ') {
+            parts.push(format!("\"{s}\""));
+        } else {
+            parts.push(s.into_owned());
+        }
+    }
+    parts.join(" ")
+}
+
+fn spawn_stream_one_shot<F>(mut cmd: Command, kind: OneShotKind, cancel: &CancelHandle, emit: F)
+where
     F: Fn(CliEvent) + Send + Sync + 'static,
 {
-    let emit = std::sync::Arc::new(emit);
+    let emit = Arc::new(emit);
+    let started = Instant::now();
+    emit(CliEvent::Log(format!(
+        "[START] {} -> {}",
+        kind.label(),
+        format_command(&cmd)
+    )));
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => {
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             emit(CliEvent::OneShotDone {
                 kind,
                 success: false,
+                cancelled: false,
+                exit_code: None,
+                elapsed_ms,
                 output: format!("Failed to start {} command: {err}", kind.label()),
             });
             return;
         }
     };
 
+    let pid = child.id();
+    cancel.set_pid(Some(pid));
+    emit(CliEvent::Log(format!(
+        "[PID] {} running (pid={pid})",
+        kind.label()
+    )));
+
     let stdout_handle = child.stdout.take().map(|out| {
-        let emit_out = std::sync::Arc::clone(&emit);
+        let emit_out = Arc::clone(&emit);
         let capture = kind == OneShotKind::Ports;
         thread::spawn(move || {
             let mut buf = String::new();
@@ -574,7 +647,7 @@ fn spawn_stream_one_shot<F>(
     });
 
     let stderr_handle = child.stderr.take().map(|err| {
-        let emit_err = std::sync::Arc::clone(&emit);
+        let emit_err = Arc::clone(&emit);
         thread::spawn(move || {
             for line in BufReader::new(err).lines().map_while(Result::ok) {
                 if !line.trim().is_empty() {
@@ -584,27 +657,55 @@ fn spawn_stream_one_shot<F>(
         })
     });
 
+    let mut killed = false;
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) => {
+                if cancel.is_cancelled() && !killed {
+                    killed = true;
+                    let _ = child.kill();
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+            Err(_) => break None,
+        }
+    };
+    cancel.set_pid(None);
+
     let captured = stdout_handle
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
     if let Some(h) = stderr_handle {
         let _ = h.join();
     }
-    let success = child.wait().is_ok_and(|s| s.success());
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let cancelled = cancel.is_cancelled();
+    let success = !cancelled && exit_code == Some(0);
     if kind == OneShotKind::Ports && success {
         emit(CliEvent::Ports(parse_ports(&captured)));
     }
     emit(CliEvent::OneShotDone {
         kind,
         success,
+        cancelled,
+        exit_code,
+        elapsed_ms,
         output: String::new(),
     });
 }
 
-pub fn run_one_shot<F>(root: PathBuf, cfg: SessionConfig, kind: OneShotKind, emit: F)
+pub fn run_one_shot<F>(
+    root: PathBuf,
+    cfg: SessionConfig,
+    kind: OneShotKind,
+    emit: F,
+) -> CancelHandle
 where
     F: Fn(CliEvent) + Send + Sync + 'static,
 {
+    let cancel = CancelHandle::default();
+    let worker_cancel = cancel.clone();
     thread::spawn(move || {
         let cmd = match kind {
             OneShotKind::Ports => {
@@ -629,8 +730,9 @@ where
                 build_command(&root, &cfg, &["--unload-model", target.as_cli_str()])
             }
         };
-        spawn_stream_one_shot(cmd, kind, emit);
+        spawn_stream_one_shot(cmd, kind, &worker_cancel, emit);
     });
+    cancel
 }
 
 pub struct LiveSession {

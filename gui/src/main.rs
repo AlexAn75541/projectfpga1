@@ -9,9 +9,9 @@ mod ui {
 }
 
 use cli::{
-    Backend, CliError, CliEvent, Direction, LemonadeStartup, LiveSession, ModelTarget, OneShotKind,
-    PortEntry, PortMode, SessionConfig, StateSnapshot, TtsEngine, find_project_root,
-    refresh_model_status, run_one_shot,
+    Backend, CancelHandle, CliError, CliEvent, Direction, LemonadeStartup, LiveSession,
+    ModelTarget, OneShotKind, PortEntry, PortMode, SessionConfig, StateSnapshot, TtsEngine,
+    find_project_root, refresh_model_status, run_one_shot,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use ui::{MainWindow, MenuItem, TimingMetric, TurnItem};
 
-const MAX_LOGS: usize = 300;
+const MAX_LOGS: usize = 1000;
 const MAX_HISTORY: usize = 30;
 const TARGET_MS: f32 = 3000.0;
 
@@ -38,6 +38,7 @@ struct AppState {
     ports: Vec<PortEntry>,
     user_triggered_autoconnect: bool,
     busy: Option<OneShotKind>,
+    active_cancel: Option<CancelHandle>,
     session: Option<LiveSession>,
     history: VecDeque<TurnItem>,
     last_turn_key: Option<(u32, String)>,
@@ -58,6 +59,7 @@ impl AppState {
             ports: Vec::new(),
             user_triggered_autoconnect: false,
             busy: None,
+            active_cancel: None,
             session: None,
             history: VecDeque::new(),
             last_turn_key: None,
@@ -370,16 +372,30 @@ fn handle_event(
         CliEvent::OneShotDone {
             kind,
             success,
+            cancelled,
+            exit_code,
+            elapsed_ms,
             output,
         } => {
             state.busy = None;
+            state.active_cancel = None;
             win.set_tool_busy(false);
             win.set_busy_label(SharedString::default());
             if state.session.is_none() {
                 win.set_progress_indeterminate(false);
             }
-            let status = if success { "OK" } else { "FAILED" };
-            state.push_log(format!("--- {} [{status}] ---", kind.label()));
+            let status = if cancelled {
+                "CANCELLED"
+            } else if success {
+                "OK"
+            } else {
+                "FAILED"
+            };
+            let code_str = exit_code.map_or_else(|| "none".to_string(), |c| c.to_string());
+            state.push_log(format!(
+                "[DONE] {} [{status}] (exit={code_str}, elapsed={elapsed_ms}ms)",
+                kind.label()
+            ));
             for line in output.lines() {
                 state.push_log(line.to_string());
             }
@@ -453,11 +469,28 @@ fn launch_one_shot(
     };
     let cfg = read_config(win);
     let tx_c = tx.clone();
-    run_one_shot(root, cfg, kind, move |event| {
+    let cancel = run_one_shot(root, cfg, kind, move |event| {
         if tx_c.send(event).is_ok() {
             dispatch_event_loop();
         }
     });
+    state_rc.borrow_mut().active_cancel = Some(cancel);
+}
+
+fn cancel_active_operation(win: &MainWindow, state_rc: &Rc<RefCell<AppState>>) {
+    let mut st = state_rc.borrow_mut();
+    let Some(kind) = st.busy else {
+        return;
+    };
+    let pid = st.active_cancel.as_ref().and_then(CancelHandle::cancel);
+    let pid_text = pid.map_or_else(|| "pending".to_string(), |p| p.to_string());
+    st.push_log(format!(
+        "[CANCEL] Cancelling {} (pid={pid_text})…",
+        kind.label()
+    ));
+    win.set_busy_label(SharedString::from(format!("Cancelling {}…", kind.label())));
+    win.set_bottom_tab(1);
+    win.set_log_text(st.logs_joined());
 }
 
 fn toggle_session(
@@ -567,6 +600,15 @@ fn wire_model_callbacks(
                     OneShotKind::LoadModel(ModelTarget::Stt)
                 };
                 launch_one_shot(&w, &st, &tx_c, kind);
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = Rc::clone(state);
+        win.on_cancel_operation(move || {
+            if let Some(w) = weak.upgrade() {
+                cancel_active_operation(&w, &st);
             }
         });
     }
@@ -734,6 +776,9 @@ fn main() -> Result<(), slint::PlatformError> {
     DRAIN.with(|slot| {
         *slot.borrow_mut() = None;
     });
+    if let Some(cancel) = state.borrow_mut().active_cancel.take() {
+        let _ = cancel.cancel();
+    }
     if let Some(mut session) = state.borrow_mut().session.take() {
         let _ = session.stop();
     }
