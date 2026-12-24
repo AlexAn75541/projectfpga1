@@ -8,6 +8,7 @@ import serial
 from server.bridge import Bridge, SerialWorker, State, lcd_bytes
 from server.config import Config
 from server.protocol import Frame, Kind, encode, READ_SIZE
+from server.speech import FAULTY_LCD_TEXT, FAULTY_NOTICE, FAULTY_SILENCE_PCM
 
 
 class FakePipeline:
@@ -31,6 +32,8 @@ class BridgeTests(unittest.TestCase):
         self.state = State(self.config, "fake")
         self.bridge = Bridge(self.config, self.pipeline, self.state, lambda: self.now, self.pending.append)
         self.bridge.connect(self.sent.append)
+        self.bridge.tick()  # sends initial SET_MODE
+        self.sent.clear()
 
     def receive(self, kind, seq=0, payload=b"", turn=42):
         self.bridge.receive(Frame(kind, turn, seq, payload))
@@ -72,6 +75,7 @@ class BridgeTests(unittest.TestCase):
         status = self.state.snapshot()
         self.assertEqual(status["phase"], "draining")
         self.assertEqual(status["transcript"], "Tiếng Việt <b>")
+        self.assertEqual(status["lcd_text"], "Tieng Viet")
         self.assertEqual(status["timings_ms"]["rec_end_to_play_started_ms"], 10)
         self.receive(Kind.REC_START)  # followed by actual next turn
         self.assertEqual(self.bridge.phase, "draining")
@@ -163,6 +167,7 @@ class BridgeTests(unittest.TestCase):
         for action in ("timeout", "local fault", "disconnect"):
             with self.subTest(action=action):
                 self.bridge.connect(self.sent.append)
+                self.bridge.tick()
                 self.sent.clear()
                 self.record()
                 if action == "timeout":
@@ -181,6 +186,115 @@ class BridgeTests(unittest.TestCase):
     def test_lcd_is_limited_printable_ascii(self):
         self.assertEqual(lcd_bytes("Điện\n thoại \x00 東京"), b"Dien thoai ? ??")
         self.assertEqual(len(lcd_bytes("x" * 200)), 192)
+        self.assertEqual(
+            lcd_bytes("VI: Xin chao    EN: Hello       ", preserve_spaces=True),
+            b"VI: Xin chao    EN: Hello       ",
+        )
+
+    def test_faulty_recording_mutes_and_preserves_replay_state(self):
+        class FaultyPipeline:
+            def __init__(self, result, publish_fields):
+                self.result = result
+                self.publish_fields = publish_fields
+                self.capture_mode = "ptt"
+
+            def run(self, _pcm, _budget, publish):
+                publish(**self.publish_fields)
+                return self.result
+
+        # Faulty first turn: sends FAULTY LCD, streams zero PCM, keeps error, has_replay stays False.
+        self.bridge.pipeline = FaultyPipeline(
+            (FAULTY_LCD_TEXT, FAULTY_SILENCE_PCM),
+            {"transcript": "", "output": "FAULTY RECORDINGS!!!", "error": FAULTY_NOTICE, "faulty_recording": True},
+        )
+        self.record()
+        self.pending.pop()()
+        self.bridge.tick()
+        self.assertEqual(self.sent[0], Frame(Kind.LCD_TEXT, 42, 0, b"FAULTY          RECORDINGS!!!   "))
+        self.assertEqual(self.sent[1], Frame(Kind.PLAY_PCM, 42, 1, FAULTY_SILENCE_PCM))
+        snap = self.state.snapshot()
+        self.assertEqual(snap["stage"], "faulty")
+        self.assertEqual(snap["error"], FAULTY_NOTICE)
+        self.assertFalse(snap["has_replay"])
+        self.assertIsNone(self.bridge.last_replay)
+
+        # Drain turn 42 back to idle, then complete a good turn 43 to cache last_replay.
+        self.receive(Kind.ACK, 1)
+        self.bridge.tick()
+        self.receive(Kind.ACK, 2)
+        self.now += 1.0
+        self.bridge.tick()
+        self.sent.clear()
+        good_audio = b"\x12\x34" * 80
+        self.bridge.pipeline = FaultyPipeline(("Good turn", good_audio), {"transcript": "Xin chao", "output": "Hello"})
+        self.receive(Kind.REC_START, turn=43)
+        self.receive(Kind.REC_PCM, 1, b"\x01\x02", turn=43)
+        self.receive(Kind.REC_END, 2, turn=43)
+        self.pending.pop()()
+        self.bridge.tick()
+        self.assertTrue(self.state.snapshot()["has_replay"])
+        self.assertEqual(self.bridge.last_replay, ("Good turn", good_audio))
+
+        # Subsequent faulty turn 44 must not overwrite the cached good replay.
+        self.receive(Kind.ACK, 1, turn=43)
+        self.bridge.tick()
+        self.receive(Kind.ACK, 2, turn=43)
+        self.now += 1.0
+        self.bridge.tick()
+        self.bridge.pipeline = FaultyPipeline(
+            (FAULTY_LCD_TEXT, FAULTY_SILENCE_PCM),
+            {"transcript": "", "output": "FAULTY RECORDINGS!!!", "error": FAULTY_NOTICE, "faulty_recording": True},
+        )
+        self.receive(Kind.REC_START, turn=44)
+        self.receive(Kind.REC_PCM, 1, b"\x01\x02", turn=44)
+        self.receive(Kind.REC_END, 2, turn=44)
+        self.pending.pop()()
+        self.bridge.tick()
+        self.assertEqual(self.bridge.last_replay, ("Good turn", good_audio))
+        self.assertTrue(self.state.snapshot()["has_replay"])
+
+        # set_capture_mode propagates to pipeline.capture_mode.
+        self.bridge.set_capture_mode("auto")
+        self.assertEqual(self.bridge.pipeline.capture_mode, "auto")
+
+    def test_warmup_and_replay_flow(self):
+        # Mode switch sends SET_MODE 0x03 (auto) while idle.
+        self.bridge.set_capture_mode("auto")
+        self.bridge.tick()
+        self.assertEqual(self.sent[-1], Frame(Kind.SET_MODE, 0, 0, b"\x03"))
+        self.sent.clear()
+
+        # WARMUP_START transitions to warming; timeout returns cleanly to idle.
+        self.receive(Kind.WARMUP_START, turn=10)
+        self.assertEqual(self.bridge.phase, "warming")
+        self.now += 2.6
+        self.bridge.tick()
+        self.assertEqual(self.bridge.phase, "idle")
+
+        # Complete a turn so replay audio is cached.
+        self.record()
+        self.pending.pop()()
+        self.bridge.tick()
+        self.assertTrue(self.state.snapshot()["has_replay"])
+        while self.bridge.phase == "playing":
+            turn = self.bridge.turn
+            seq = turn.play_seq
+            self.bridge.tick()
+            self.receive(Kind.ACK, seq)
+        self.now += 1.0
+        self.bridge.tick()
+        self.assertEqual(self.bridge.phase, "idle")
+        self.sent.clear()
+
+        # Physical REPLAY_REQ triggers PLAY_START -> ACK seq 0 -> LCD_TEXT -> PLAY_PCM.
+        self.receive(Kind.REPLAY_REQ, turn=0)
+        self.bridge.tick()
+        self.assertEqual(self.sent[0].kind, Kind.PLAY_START)
+        replay_turn = self.sent[0].turn
+        self.receive(Kind.ACK, seq=0, turn=replay_turn)
+        self.assertEqual(self.sent[1].kind, Kind.LCD_TEXT)
+        self.bridge.tick()
+        self.assertEqual(self.sent[2].kind, Kind.PLAY_PCM)
 
     def test_reconnect_discards_partial_frames_and_reopens_same_turn_id(self):
         class Stop(threading.Event):

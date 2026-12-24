@@ -210,6 +210,9 @@ export component MainWindow inherits MaterialWindow {
     in_out property <string> baud_text: "921600";
     in_out property <int> backend_index: 0; // 0=local, 1=mock, 2=google
     in_out property <int> direction_index: 0; // 0=VI->EN, 1=EN->VI
+    in_out property <int> capture_mode_index: 0; // 0=PTT (1s warmup), 1=Autonomous
+    in_out property <bool> voice_isolation: true;
+    in property <bool> has_replay: false;
     in_out property <int> lemonade_startup_index: 0; // 0=auto, 1=as-is, 2=custom
     in_out property <string> lemonade_ctx_size: "-1";
     in_out property <string> lemonade_flm_args: "--pmode turbo";
@@ -232,6 +235,11 @@ export component MainWindow inherits MaterialWindow {
     in property <bool> has_transcript: false;
     in property <string> output_text: "";
     in property <bool> has_output: false;
+    in property <bool> has_lcd_text: false;
+    in property <string> lcd_row1: "                ";
+    in property <string> lcd_row2: "                ";
+    in property <string> lcd_raw_text: "";
+    in property <string> lcd_pages_text: "";
     in property <[TimingMetric]> metrics: [];
     in property <[TurnItem]> history_items: [];
     in property <string> log_text: "";
@@ -247,6 +255,9 @@ export component MainWindow inherits MaterialWindow {
     callback toggle_stt_model();
     callback toggle_tr_model();
     callback toggle_session();
+    callback replay_last();
+    callback capture_mode_changed(index: int);
+    callback voice_isolation_toggled(enabled: bool);
     callback clear_history();
     callback clear_logs();
     callback dismiss_error();
@@ -409,6 +420,15 @@ export component MainWindow inherits MaterialWindow {
 
                     VerticalLayout {
                         alignment: center;
+                        TonalButton {
+                            text: "Replay Speaker";
+                            enabled: root.session_running && root.has_replay;
+                            clicked => { root.replay_last(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
                         FilledButton {
                             text: root.session_running ? "Stop Session" : "Start Session";
                             clicked => { root.toggle_session(); }
@@ -540,6 +560,56 @@ export component MainWindow inherits MaterialWindow {
                                                 CompactSwitch {
                                                     checked <=> root.debug_verbose;
                                                     enabled: !root.session_running;
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalDivider {}
+
+                                        MaterialText {
+                                            text: "Capture Mode & Audio DSP";
+                                            style: MaterialTypography.title_small;
+                                            color: MaterialPalette.primary;
+                                        }
+
+                                        SegmentedButton {
+                                            items: [
+                                                { text: "PTT (1s)" },
+                                                { text: "Autonomous" },
+                                            ];
+                                            current_index <=> root.capture_mode_index;
+                                            index_changed(idx) => { root.capture_mode_changed(idx); }
+                                        }
+
+                                        MaterialText {
+                                            text: root.capture_mode_index == 0
+                                                ? "Hold BTNC: 1 s model warmup, then records & streams. Release to translate."
+                                                : "Hands-free Auto-VAD: no button press needed. Click Start/Stop Session only.";
+                                            style: MaterialTypography.body_small;
+                                            color: MaterialPalette.on_surface_variant;
+                                            wrap: word_wrap;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal_stretch: 1;
+                                                MaterialText {
+                                                    text: "Voice isolation (MMSE-STFT)";
+                                                    style: MaterialTypography.body_small;
+                                                    color: MaterialPalette.on_surface_variant;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                CompactSwitch {
+                                                    checked <=> root.voice_isolation;
+                                                    checked_state_changed(en) => {
+                                                        root.voice_isolation_toggled(en);
+                                                    }
                                                 }
                                             }
                                         }
@@ -795,10 +865,19 @@ export component MainWindow inherits MaterialWindow {
                         }
                     }
 
-                    // Right Main Canvas
-                    VerticalLayout {
+                    // Right Main Canvas (scrollable so Expected LCD Output sits cleanly at the bottom)
+                    ScrollView {
                         horizontal_stretch: 1;
-                        spacing: 16px;
+                        vertical_stretch: 1;
+                        horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
+                        content_width: self.visible_width;
+                        content_height: canvas_content.preferred_height;
+
+                        canvas_content := VerticalLayout {
+                            width: parent.visible_width;
+                            padding_right: 6px;
+                            padding_bottom: 12px;
+                            spacing: 16px;
 
                         // Summary Strip
                         HorizontalLayout {
@@ -970,7 +1049,7 @@ export component MainWindow inherits MaterialWindow {
 
                         // Tabbed Bottom Card: Turn History | CLI Console
                         PanelCard {
-                            vertical_stretch: 1;
+                            min_height: 260px;
 
                             VerticalLayout {
                                 padding: 16px;
@@ -1085,6 +1164,97 @@ export component MainWindow inherits MaterialWindow {
                                     }
                                 }
                             }
+                        }
+
+                        // Expected LCD Output (16x2 preview at the end of the scrolldown)
+                        PanelCard {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+
+                                    MaterialText {
+                                        text: "Expected LCD Output (16×2 · Pmod JB)";
+                                        style: MaterialTypography.title_small;
+                                        color: MaterialPalette.on_surface;
+                                    }
+
+                                    Rectangle { horizontal_stretch: 1; }
+
+                                    MaterialText {
+                                        text: root.has_lcd_text
+                                            ? "ASCII payload sent in LCD_TEXT (0x11)"
+                                            : "Waiting for next turn…";
+                                        style: MaterialTypography.label_small;
+                                        color: MaterialPalette.on_surface_variant;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 16px;
+
+                                    // Simulated 16x2 yellow-green HD44780 screen bezel (bold high-contrast)
+                                    Rectangle {
+                                        width: 264px;
+                                        height: 72px;
+                                        horizontal_stretch: 0;
+                                        border_radius: 10px;
+                                        background: #16220f;
+                                        border_width: 2px;
+                                        border_color: MaterialPalette.outline;
+
+                                        VerticalLayout {
+                                            padding: 10px;
+                                            spacing: 4px;
+                                            alignment: center;
+
+                                            Text {
+                                                text: root.has_lcd_text ? root.lcd_row1 : "projectfpga1    ";
+                                                font_family: "Consolas";
+                                                font_size: 17px;
+                                                font_weight: 900;
+                                                color: #dcff7a;
+                                            }
+
+                                            Text {
+                                                text: root.has_lcd_text ? root.lcd_row2 : "Ready: PTT/Auto ";
+                                                font_family: "Consolas";
+                                                font_size: 17px;
+                                                font_weight: 900;
+                                                color: #dcff7a;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal_stretch: 1;
+                                        spacing: 6px;
+                                        alignment: center;
+
+                                        MaterialText {
+                                            text: root.has_lcd_text
+                                                ? root.lcd_raw_text
+                                                : "Complete a turn to compare the exact 16×2 ASCII pages with your physical LCD1602.";
+                                            style: MaterialTypography.body_medium;
+                                            color: root.has_lcd_text
+                                                ? MaterialPalette.on_surface
+                                                : MaterialPalette.on_surface_variant;
+                                            wrap: word_wrap;
+                                        }
+
+                                        if root.lcd_pages_text != "" : Text {
+                                            text: root.lcd_pages_text;
+                                            font_family: "Consolas";
+                                            font_size: 12px;
+                                            color: MaterialPalette.on_surface_variant;
+                                            wrap: word_wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         }
                     }
                 }

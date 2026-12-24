@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,6 +77,26 @@ impl Backend {
             2 => Self::Google,
             _ => Self::Local,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaptureMode {
+    #[default]
+    Ptt,
+    Auto,
+}
+
+impl CaptureMode {
+    pub const fn as_cli_str(self) -> &'static str {
+        match self {
+            Self::Ptt => "ptt",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub const fn from_index(index: i32) -> Self {
+        if index == 1 { Self::Auto } else { Self::Ptt }
     }
 }
 
@@ -243,6 +263,8 @@ pub struct StateSnapshot {
     #[serde(default)]
     pub output: String,
     #[serde(default)]
+    pub lcd_text: String,
+    #[serde(default)]
     pub stage: String,
     #[serde(default)]
     pub timings_ms: BTreeMap<String, i64>,
@@ -251,16 +273,21 @@ pub struct StateSnapshot {
     #[serde(default)]
     pub frames_discarded: u64,
     #[serde(default)]
+    pub has_replay: bool,
+    #[serde(default)]
     pub updated_at: String,
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct SessionConfig {
     pub port_mode: PortMode,
     pub port: String,
     pub baud: String,
     pub backend: Backend,
     pub direction: Direction,
+    pub capture_mode: CaptureMode,
+    pub voice_isolation: bool,
     pub lemonade_startup: LemonadeStartup,
     pub lemonade_ctx_size: String,
     pub lemonade_flm_args: String,
@@ -283,6 +310,8 @@ impl Default for SessionConfig {
             baud: "921600".to_string(),
             backend: Backend::Local,
             direction: Direction::ViToEn,
+            capture_mode: CaptureMode::Ptt,
+            voice_isolation: true,
             lemonade_startup: LemonadeStartup::Auto,
             lemonade_ctx_size: "-1".to_string(),
             lemonade_flm_args: "--pmode turbo".to_string(),
@@ -460,6 +489,13 @@ pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> C
     cmd.args([
         "--direction",
         cfg.direction.as_cli_str(),
+        "--mode",
+        cfg.capture_mode.as_cli_str(),
+        if cfg.voice_isolation {
+            "--voice-isolation"
+        } else {
+            "--no-voice-isolation"
+        },
         "--lemonade-startup",
         cfg.lemonade_startup.as_cli_str(),
     ]);
@@ -467,6 +503,11 @@ pub fn build_command(root: &Path, cfg: &SessionConfig, extra_args: &[&str]) -> C
     cmd.env("PROJECTFPGA1_BAUD", baud)
         .env("PROJECTFPGA1_TRANSLATION", "lemonade")
         .env("PROJECTFPGA1_DIRECTION", cfg.direction.as_cli_str())
+        .env("PROJECTFPGA1_CAPTURE_MODE", cfg.capture_mode.as_cli_str())
+        .env(
+            "PROJECTFPGA1_VOICE_ISOLATION",
+            if cfg.voice_isolation { "1" } else { "0" },
+        )
         .env("PROJECTFPGA1_SOURCE_LANGUAGE", cfg.direction.source_lang())
         .env("PROJECTFPGA1_TARGET_LANGUAGE", cfg.direction.target_lang())
         .env(
@@ -793,6 +834,17 @@ impl LiveSession {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    pub fn send_command(&mut self, line: &str) -> io::Result<()> {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "CLI stdin is closed",
+            ));
+        };
+        writeln!(stdin, "{line}")?;
+        stdin.flush()
+    }
+
     pub fn stop(&mut self) -> Option<i32> {
         // Closing stdin triggers --watch-stdin for clean serial abort & SAPI shutdown.
         drop(self.stdin.take());
@@ -885,6 +937,9 @@ mod tests {
         assert!(args.contains(&"--watch-stdin".to_string()));
         assert!(args.contains(&"COM7".to_string()));
         assert!(args.contains(&"en-vi".to_string()));
+        assert!(args.contains(&"--mode".to_string()));
+        assert!(args.contains(&"ptt".to_string()));
+        assert!(args.contains(&"--voice-isolation".to_string()));
         assert!(args.contains(&"asis".to_string()));
         assert!(!args.contains(&"--fallback-port".to_string()));
 

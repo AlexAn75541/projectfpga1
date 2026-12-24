@@ -32,12 +32,16 @@ return to looking for sync. A payload may itself contain sync bytes.
 | `02` | FPGA → host | REC_PCM | 1 onward / even 2–512 bytes |
 | `03` | FPGA → host | REC_END | Next capture sequence / empty |
 | `04` | FPGA → host | ERROR | 0 / one status byte |
-| `05` | FPGA → host | ACK | Echoes PLAY_PCM or PLAY_END sequence / empty |
+| `05` | FPGA → host | ACK | Echoes PLAY_START (0), PLAY_PCM (1+), or PLAY_END sequence / empty |
 | `06` | FPGA → host | PLAY_STARTED | 0 / empty |
+| `07` | FPGA → host | WARMUP_START | 0 / empty (PTT pressed; 1.0 s warmup before recording) |
+| `08` | FPGA → host | REPLAY_REQ | 0 / empty (`BTNR` pressed while idle to replay last translation) |
 | `11` | Host → FPGA | LCD_TEXT | 0 / 1–192 printable ASCII bytes |
 | `12` | Host → FPGA | PLAY_PCM | 1 onward / even 2–512 bytes |
 | `13` | Host → FPGA | PLAY_END | Next playback sequence / empty |
 | `14` | Host → FPGA | ABORT | 0 / empty |
+| `15` | Host → FPGA | SET_MODE | 0 / 1 byte (`bit 0`: `0`=PTT, `1`=Auto-VAD; `bit 1`: `1`=host override) |
+| `16` | Host → FPGA | PLAY_START | 0 / empty (host-initiated replay from idle; FPGA replies with `ACK` seq 0) |
 
 All frames of one turn use its FPGA-issued identifier. A valid REC_START
 begins a new capture. A gap, invalid size, or disconnect invalidates the turn:

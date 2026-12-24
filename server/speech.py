@@ -22,6 +22,8 @@ from dataclasses import dataclass
 import certifi
 import httpx
 
+from .audio_dsp import isolate_voice
+
 LOG = logging.getLogger(__name__)
 
 # HTTPX's default CA bundle, loaded once instead of reopening it on every
@@ -33,6 +35,15 @@ MAX_AUDIO = 50 * RATE * 2
 MAX_WAV = 10 * 1024 * 1024
 MAX_JSON = 1024 * 1024
 MAX_TEXT = 1500
+FAULTY_LCD_TEXT = "FAULTY          RECORDINGS!!!   "
+FAULTY_NOTICE = "Last recording is at fault (muted) — please hold BTNC and re-record."
+FAULTY_SILENCE_PCM = b"\x00\x00" * 160
+_FAULTY_PATTERNS = (
+    "hay subscribe cho",
+    "subscribe cho kenh",
+    "ghien mi go",
+    "subscribe to the ghien mi go",
+)
 
 
 class SpeechError(Exception):
@@ -104,43 +115,132 @@ class Budget:
         return left
 
 
-def request(headers, budget, method, url, *, limit=MAX_JSON, **kwargs):
-    started = time.monotonic()
+class _HttpRunner:
+    """Persistent background asyncio loop + keep-alive AsyncClient for local NPU calls."""
 
-    async def exchange():
-        async with client_with(headers) as client:
-            async with client.stream(method, url, timeout=httpx.Timeout(budget.remaining(), connect=3),
-                                     **kwargs) as reply:
-                if not 200 <= reply.status_code < 300:
-                    LOG.debug("HTTP %s %s%s -> %d (%d ms)", method, url.host, url.path, reply.status_code,
-                              round((time.monotonic() - started) * 1000))
-                    raise SpeechError(f"{url.path}: HTTP {reply.status_code}")
-                result = bytearray()
-                async for chunk in reply.aiter_raw():
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._loop = None
+        self._thread = None
+        self._clients: dict[tuple[int, tuple[tuple[str, str], ...]], httpx.AsyncClient] = {}
+
+    def _ensure_loop(self):
+        with self._lock:
+            if self._loop is None or self._loop.is_closed():
+                ready = threading.Event()
+                loop_holder = []
+
+                def _run():
+                    loop = asyncio.new_event_loop()
+                    asyncio.set_event_loop(loop)
+                    loop_holder.append(loop)
+                    ready.set()
+                    loop.run_forever()
+
+                self._thread = threading.Thread(target=_run, name="projectfpga1-http", daemon=True)
+                self._thread.start()
+                ready.wait()
+                self._loop = loop_holder[0]
+            return self._loop
+
+    def run(self, headers, budget, method, url, *, limit=MAX_JSON, **kwargs):
+        started = time.monotonic()
+        factory = client_with
+        key = (id(factory), tuple(sorted(headers.items())))
+        is_mock = factory is not _DEFAULT_CLIENT_WITH
+
+        coro_started = threading.Event()
+        finished = threading.Event()
+
+        async def exchange():
+            coro_started.set()
+            try:
+                if is_mock:
+                    async with factory(headers) as client:
+                        return await _stream_request(client, headers, budget, method, url, limit, started, **kwargs)
+                client = self._clients.get(key)
+                if client is None or client.is_closed:
+                    client = factory(headers)
+                    self._clients[key] = client
+                return await _stream_request(client, headers, budget, method, url, limit, started, **kwargs)
+            finally:
+                finished.set()
+
+        loop = self._ensure_loop()
+        future = asyncio.run_coroutine_threadsafe(exchange(), loop)
+
+        def _cancel_and_wait():
+            future.cancel()
+            tick = threading.Event()
+            loop.call_soon_threadsafe(tick.set)
+            tick.wait(timeout=0.2)
+            if coro_started.is_set():
+                finished.wait(timeout=1.0)
+
+        while not future.done():
+            try:
+                return future.result(timeout=min(budget.remaining(), 0.05))
+            except TimeoutError:
+                try:
                     budget.remaining()
-                    if len(result) + len(chunk) > limit:
-                        raise SpeechError(f"{url.path}: response exceeds the size limit")
-                    result.extend(chunk)
-                LOG.debug("HTTP %s %s%s -> %d (%d B, %d ms)", method, url.host, url.path, reply.status_code,
-                          len(result), round((time.monotonic() - started) * 1000))
-                return bytes(result)
-
-    async def cancellable():
-        task = asyncio.create_task(exchange())
+                except SpeechError:
+                    _cancel_and_wait()
+                    raise
+            except SpeechError:
+                _cancel_and_wait()
+                raise
+            except httpx.HTTPError as exc:
+                raise SpeechError(f"{url.path}: {type(exc).__name__}") from exc
+        budget.remaining()
         try:
-            while not task.done():
-                await asyncio.wait((task,), timeout=min(budget.remaining(), 0.1))
-            budget.remaining()
-            return task.result()
-        finally:
-            if not task.done():
-                task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            return future.result()
+        except SpeechError:
+            raise
+        except httpx.HTTPError as exc:
+            raise SpeechError(f"{url.path}: {type(exc).__name__}") from exc
 
-    try:
-        return asyncio.run(cancellable())
-    except httpx.HTTPError as exc:
-        raise SpeechError(f"{url.path}: {type(exc).__name__}") from exc
+    def close(self):
+        with self._lock:
+            loop = self._loop
+            if loop is None or loop.is_closed():
+                return
+            clients = list(self._clients.values())
+            self._clients.clear()
+
+        async def _shutdown():
+            for c in clients:
+                with contextlib.suppress(Exception):
+                    await c.aclose()
+
+        with contextlib.suppress(Exception):
+            asyncio.run_coroutine_threadsafe(_shutdown(), loop).result(timeout=2.0)
+        loop.call_soon_threadsafe(loop.stop)
+
+
+async def _stream_request(client, headers, budget, method, url, limit, started, **kwargs):
+    async with client.stream(method, url, timeout=httpx.Timeout(budget.remaining(), connect=3),
+                             **kwargs) as reply:
+        if not 200 <= reply.status_code < 300:
+            LOG.debug("HTTP %s %s%s -> %d (%d ms)", method, url.host, url.path, reply.status_code,
+                      round((time.monotonic() - started) * 1000))
+            raise SpeechError(f"{url.path}: HTTP {reply.status_code}")
+        result = bytearray()
+        async for chunk in reply.aiter_raw():
+            budget.remaining()
+            if len(result) + len(chunk) > limit:
+                raise SpeechError(f"{url.path}: response exceeds the size limit")
+            result.extend(chunk)
+        LOG.debug("HTTP %s %s%s -> %d (%d B, %d ms)", method, url.host, url.path, reply.status_code,
+                  len(result), round((time.monotonic() - started) * 1000))
+        return bytes(result)
+
+
+_HTTP_RUNNER = _HttpRunner()
+atexit.register(_HTTP_RUNNER.close)
+
+
+def request(headers, budget, method, url, *, limit=MAX_JSON, **kwargs):
+    return _HTTP_RUNNER.run(headers, budget, method, url, limit=limit, **kwargs)
 
 
 def read_json(data):
@@ -165,6 +265,11 @@ def _ascii_clean(text: str) -> str:
     return " ".join("".join(ascii_chars).split())
 
 
+def is_faulty_recording_text(text: str) -> bool:
+    normalized = _ascii_clean(text).casefold()
+    return any(pattern in normalized for pattern in _FAULTY_PATTERNS)
+
+
 def _clip(text: str, cap: int) -> str:
     if len(text) <= cap:
         return text
@@ -173,32 +278,48 @@ def _clip(text: str, cap: int) -> str:
     return text[:cap - 3].rstrip() + "..."
 
 
-def format_screen_text(transcript: str, output: str, *, mode: str = "both", limit: int = 192) -> str:
+def _lang_code(tag: str, fallback: str) -> str:
+    prefix = tag.split("-", 1)[0].strip().upper()[:4]
+    return prefix or fallback
+
+
+def format_screen_text(
+    transcript: str,
+    output: str,
+    *,
+    mode: str = "both",
+    limit: int = 192,
+    source_lang: str = "VI",
+    target_lang: str = "EN",
+) -> str:
     if mode == "output":
         return output
-    in_clean = _ascii_clean(transcript)
-    out_clean = _ascii_clean(output)
-    prefix_in = "IN: "
-    sep = " | OUT: "
-    budget = max(0, limit - len(prefix_in) - len(sep))
-    if len(in_clean) + len(out_clean) <= budget:
-        return f"{prefix_in}{in_clean}{sep}{out_clean}"
-    half = budget // 2
-    if len(in_clean) <= half:
-        in_cap = len(in_clean)
-        out_cap = budget - in_cap
-    elif len(out_clean) <= half:
-        out_cap = len(out_clean)
-        in_cap = budget - out_cap
-    else:
-        in_cap = half
-        out_cap = budget - in_cap
-    return f"{prefix_in}{_clip(in_clean, in_cap)}{sep}{_clip(out_clean, out_cap)}"
+    row_width = 16
+    max_pages = max(1, limit // (row_width * 2))
+    max_row_chars = max_pages * row_width
+    src_prefix = f"{_lang_code(source_lang, 'IN')}: "
+    dst_prefix = f"{_lang_code(target_lang, 'OUT')}: "
+    row1 = f"{src_prefix}{_clip(_ascii_clean(transcript), max(0, max_row_chars - len(src_prefix)))}"
+    row2 = f"{dst_prefix}{_clip(_ascii_clean(output), max(0, max_row_chars - len(dst_prefix)))}"
+    pages = max(
+        1,
+        (len(row1) + row_width - 1) // row_width,
+        (len(row2) + row_width - 1) // row_width,
+    )
+    chunks = []
+    for page in range(pages):
+        start = page * row_width
+        chunks.append(row1[start:start + row_width].ljust(row_width))
+        chunks.append(row2[start:start + row_width].ljust(row_width))
+    return "".join(chunks)[:limit]
 
 
 def client_with(headers):
     return httpx.AsyncClient(headers={"Accept-Encoding": "identity", **headers},
                              verify=CA_CONTEXT, trust_env=False, follow_redirects=False)
+
+
+_DEFAULT_CLIENT_WITH = client_with
 
 
 _LANGUAGE_NAMES = {"vi": "Vietnamese", "en": "English"}
@@ -370,7 +491,7 @@ class Lemonade:
                                                       "Return only the translation."},
                         {"role": "user", "content": text},
                     ],
-                    "temperature": 0, "max_tokens": 160, "stream": False,
+                    "temperature": 0, "max_tokens": 120, "stream": False,
                     "chat_template_kwargs": {"enable_thinking": False},
                 }))
         except SpeechError:
@@ -667,9 +788,15 @@ class Google:
 class Pipeline:
     def __init__(self, config, mode):
         self.mode = mode
+        self.capture_mode = config.capture_mode
         self.screen_format = config.screen_format
+        self.voice_isolation = config.voice_isolation
+        self._prewarm_lock = threading.Lock()
+        self._last_prewarm = -100.0
+        self.source_code = _lang_code(config.source_language, "VI")
+        self.target_code = _lang_code(config.target_language, "EN")
         self.engine = {"local": Lemonade, "google": Google}[mode](config) if mode != "mock" else None
-        pair = f"{config.source_language.split('-')[0].upper()} → {config.target_language.split('-')[0].upper()}"
+        pair = f"{self.source_code} → {self.target_code}"
         self.label = {
             "local": f"Local · Lemonade ({pair})",
             "google": f"Google Cloud ({pair})",
@@ -679,6 +806,27 @@ class Pipeline:
     def warmup(self, budget: Budget | None = None):
         if self.mode == "local" and self.engine.config.tts == "sapi":
             warmup_sapi(self.engine.config.sapi_voice, budget=budget)
+
+    def prewarm_async(self, *, cooldown_s: float = 5.0):
+        if self.mode != "local":
+            return
+        now = time.monotonic()
+        with self._prewarm_lock:
+            if now - self._last_prewarm < cooldown_s:
+                return
+            self._last_prewarm = now
+
+        def _warm():
+            try:
+                budget = Budget(time.monotonic() + 8.0, threading.Event())
+                if self.engine.config.tts == "sapi":
+                    warmup_sapi(self.engine.config.sapi_voice, budget=budget)
+                self.engine.get(budget, "/health")
+                LOG.debug("Prewarm completed")
+            except SpeechError as exc:
+                LOG.debug("Prewarm skipped: %s", exc)
+
+        threading.Thread(target=_warm, name="projectfpga1-prewarm", daemon=True).start()
 
     def preload(self, budget, report=None, *, pin: bool | None = None, target: str = "all"):
         if self.mode != "local":
@@ -759,10 +907,38 @@ class Pipeline:
             publish(stage="mock", output="MOCK: silence test, no translation")
             publish(timing=("pipeline_ms", round((time.monotonic() - pipeline_started) * 1000)))
             return "MOCK - NO TRANSLATION", b"\0\0" * 800
+        if self.voice_isolation:
+            def _run_dsp():
+                clean_pcm, stats = isolate_voice(pcm, sample_rate=RATE)
+                LOG.debug(
+                    "Voice isolation engine=%s in_ms=%d out_ms=%d trimmed_ms=%d "
+                    "in_rms=%.1f out_rms=%.1f noise_db=%.1f gain_db=%.1f dsp_ms=%d",
+                    stats["engine"], stats["in_ms"], stats["out_ms"], stats["trimmed_ms"],
+                    stats["in_rms"], stats["out_rms"], stats["noise_floor_db"], stats["gain_db"],
+                    stats["dsp_ms"],
+                )
+                return clean_pcm
+            pcm = stage("dsp", _run_dsp)
         transcript = stage("stt", lambda: self.engine.transcribe(budget, pcm))
+        if self.capture_mode == "ptt" and is_faulty_recording_text(transcript):
+            LOG.warning("Faulty PTT recording detected in STT output; muting audio and flagging for re-record")
+            publish(transcript="", output="FAULTY RECORDINGS!!!", error=FAULTY_NOTICE, faulty_recording=True)
+            publish(timing=("pipeline_ms", round((time.monotonic() - pipeline_started) * 1000)))
+            return FAULTY_LCD_TEXT, FAULTY_SILENCE_PCM
         publish(transcript=transcript)
         output = stage("translation", lambda: self.engine.translate(budget, transcript))
-        display = format_screen_text(transcript, output, mode=self.screen_format)
+        if self.capture_mode == "ptt" and is_faulty_recording_text(output):
+            LOG.warning("Faulty PTT recording detected in translation output; muting audio and flagging for re-record")
+            publish(transcript="", output="FAULTY RECORDINGS!!!", error=FAULTY_NOTICE, faulty_recording=True)
+            publish(timing=("pipeline_ms", round((time.monotonic() - pipeline_started) * 1000)))
+            return FAULTY_LCD_TEXT, FAULTY_SILENCE_PCM
+        display = format_screen_text(
+            transcript,
+            output,
+            mode=self.screen_format,
+            source_lang=self.source_code,
+            target_lang=self.target_code,
+        )
         LOG.debug("Screen text mode=%s bytes=%d", self.screen_format, len(display))
         publish(output=output)
         audio = stage("tts", lambda: wave_to_pcm(self.engine.synthesize(budget, output)))

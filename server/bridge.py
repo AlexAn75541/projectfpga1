@@ -1,6 +1,9 @@
 """One serial owner, one turn, and at most one in-flight speech job."""
+from array import array
 import logging
+import math
 import queue
+import sys
 import threading
 import time
 import unicodedata
@@ -11,11 +14,11 @@ import serial
 
 from .ports import resolve_port_candidates
 from .protocol import Frame, Kind, Parser, MAX_PAYLOAD, READ_SIZE, encode
-from .speech import Budget, MAX_AUDIO, RATE, SpeechError
+from .speech import Budget, FAULTY_LCD_TEXT, MAX_AUDIO, RATE, SpeechError
 
 LOG = logging.getLogger(__name__)
 BYTES_PER_SECOND = RATE * 2
-READ_TIMEOUT = 0.02
+READ_TIMEOUT = 0.005
 WRITE_TIMEOUT = 0.25
 FRAME_TIMEOUT = 0.25
 RECORD_GAP = 0.75
@@ -28,19 +31,25 @@ def _kind_name(kind: int) -> str:
         return f"0x{kind:02X}"
 
 
-def lcd_bytes(text):
+def lcd_bytes(text, *, preserve_spaces: bool = False):
     text = unicodedata.normalize("NFKD", text.translate(str.maketrans("đĐ", "dD")))
-    printable = (" " if ch.isspace() else ch if " " <= ch <= "~" else "?"
-                 for ch in text if not unicodedata.combining(ch))
-    return (" ".join("".join(printable).split())[:192] or "[no text]").encode("ascii")
+    cleaned = "".join(" " if ch.isspace() else ch if " " <= ch <= "~" else "?"
+                      for ch in text if not unicodedata.combining(ch))
+    if preserve_spaces:
+        result = cleaned[:192] if cleaned.strip() else "[no text]"
+    else:
+        result = " ".join(cleaned.split())[:192] or "[no text]"
+    return result.encode("ascii")
 
 
 class State:
     def __init__(self, config, backend):
         self.lock = threading.Lock()
         self.data = {"port": config.port, "baud": config.baud, "backend": backend, "connected": False,
-                     "phase": "disconnected", "turn": None, "transcript": "", "output": "", "stage": "",
-                     "timings_ms": {}, "error": "", "frames_discarded": 0}
+                     "phase": "disconnected", "turn": None, "transcript": "", "output": "", "lcd_text": "",
+                     "stage": "", "timings_ms": {}, "error": "", "frames_discarded": 0,
+                     "capture_mode": config.capture_mode, "voice_isolation": config.voice_isolation,
+                     "has_replay": False}
 
     def update(self, timing=None, **fields):
         with self.lock:
@@ -75,6 +84,8 @@ class Turn:
     wait_until: float = 0.0
     play_deadline: float = 0.0
     waiting_end: bool = False
+    waiting_play_start: bool = False
+    replay_text: str = ""
     sent_samples: int = 0
     play_started: float | None = None
     drain_until: float = 0.0
@@ -93,6 +104,29 @@ class Bridge:
         self.phase = "disconnected"
         self.job = None
         self.max_bytes = int(config.max_record_seconds * RATE) * 2
+        self.capture_mode = config.capture_mode
+        self.last_replay: tuple[str, bytes] | None = None
+        self._replay_requested = threading.Event()
+        self._mode_dirty = threading.Event()
+        self._warmup_deadline = 0.0
+
+    def request_replay(self):
+        self._replay_requested.set()
+        LOG.debug("Replay requested (available=%s, phase=%s)", self.last_replay is not None, self.phase)
+
+    def set_capture_mode(self, mode: str):
+        if mode not in {"ptt", "auto"}:
+            return
+        self.capture_mode = mode
+        self.pipeline.capture_mode = mode
+        self.status.update(capture_mode=mode)
+        self._mode_dirty.set()
+        LOG.debug("Capture mode set to %s", mode)
+
+    def set_voice_isolation(self, enabled: bool):
+        self.pipeline.voice_isolation = bool(enabled)
+        self.status.update(voice_isolation=bool(enabled))
+        LOG.debug("Voice isolation set to %s", bool(enabled))
 
     def set_phase(self, phase, **fields):
         prev = self.phase
@@ -111,6 +145,7 @@ class Bridge:
     def connect(self, send, port=None):
         self.send = send
         self.last_id = None
+        self._mode_dirty.set()
         fields = {"connected": True, "error": "", "frames_discarded": 0}
         if port:
             fields["port"] = port
@@ -138,6 +173,19 @@ class Bridge:
         now = self.clock()
         turn = self.turn
         LOG.debug("RX kind=%s turn=%d seq=%d len=%d", _kind_name(frame.kind), frame.turn, frame.seq, len(frame.payload))
+        if frame.kind == Kind.WARMUP_START:
+            if frame.seq or frame.payload or self.phase == "disconnected":
+                return
+            self._warmup_deadline = now + 2.5
+            self.set_phase("warming", turn=frame.turn, stage="warmup", error="")
+            if hasattr(self.pipeline, "prewarm_async"):
+                self.pipeline.prewarm_async()
+            return
+        if frame.kind == Kind.REPLAY_REQ:
+            if frame.seq or frame.payload or self.phase == "disconnected":
+                return
+            self.request_replay()
+            return
         if frame.kind == Kind.REC_START:
             if frame.seq or frame.payload or self.phase == "disconnected":
                 return
@@ -149,11 +197,12 @@ class Bridge:
                 if frame.turn not in {1, turn.id, (turn.id + 1) & 0xFF}:
                     return
                 self.clear_turn()
-            elif frame.turn == self.last_id:
+            elif self.phase != "warming" and frame.turn == self.last_id:
                 return
+            self._warmup_deadline = 0.0
             self.turn = Turn(frame.turn, now, now)
             self.last_id = frame.turn
-            self.set_phase("recording", turn=frame.turn, transcript="", output="", stage="",
+            self.set_phase("recording", turn=frame.turn, transcript="", output="", lcd_text="", stage="",
                            timings_ms={}, error="")
             return
         if not turn or frame.turn != turn.id:
@@ -186,11 +235,19 @@ class Bridge:
                 if self.job is None:
                     self.start_job(turn)
         elif self.phase in {"playing", "draining"}:
-            if (frame.kind == Kind.PLAY_STARTED and not frame.seq and not frame.payload
+            if (self.phase == "playing" and turn.waiting_play_start and frame.kind == Kind.ACK
+                    and not frame.seq and not frame.payload and min(turn.wait_until, turn.play_deadline) > now):
+                turn.waiting_play_start = False
+                turn.wait_until = 0
+                lcd_payload = lcd_bytes(turn.replay_text, preserve_spaces=True)
+                self.send(Frame(Kind.LCD_TEXT, turn.id, 0, lcd_payload))
+                self.status.update(stage="replay", lcd_text=lcd_payload.decode("ascii"))
+            elif (frame.kind == Kind.PLAY_STARTED and not frame.seq and not frame.payload
                     and turn.play_started is None and (turn.sent_samples >= 512 or turn.waiting_end)):
                 turn.play_started = now
                 self.status.update(timing=("rec_end_to_play_started_ms", round((now - turn.rec_end) * 1000)))
             elif (self.phase == "playing" and frame.kind == Kind.ACK and not frame.payload
+                  and not turn.waiting_play_start
                   and min(turn.wait_until, turn.play_deadline) > now and frame.seq == turn.play_seq):
                 turn.wait_until = 0
                 if turn.waiting_end:
@@ -209,7 +266,16 @@ class Bridge:
         job = self.job = turn.job = Job(Budget(turn.rec_end + self.config.inference_timeout, threading.Event()))
         pcm = bytes(turn.recording)
         turn.recording.clear()
-        LOG.debug("Job start turn=%d pcm_bytes=%d timeout=%.1fs", turn.id, len(pcm), self.config.inference_timeout)
+        peak, rms = 0, 0
+        if len(pcm) >= 2:
+            samples = array("h", pcm[:len(pcm) - (len(pcm) % 2)])
+            if sys.byteorder != "little":
+                samples.byteswap()
+            peak = max(abs(s) for s in samples)
+            rms = math.isqrt(sum(s * s for s in samples) // len(samples))
+        dur_ms = round(len(pcm) * 1000 / BYTES_PER_SECOND)
+        LOG.debug("Job start turn=%d pcm_bytes=%d dur_ms=%d peak=%d rms=%d timeout=%.1fs",
+                  turn.id, len(pcm), dur_ms, peak, rms, self.config.inference_timeout)
 
         def work():
             try:
@@ -235,12 +301,15 @@ class Bridge:
                 self.abort("Speech inference timed out")
             elif self.phase == "playing":
                 if turn.wait_until and now >= turn.wait_until:
-                    self.abort(f"Playback ACK timed out (seq {turn.play_seq})")
+                    self.abort(f"Playback ACK timed out (seq {0 if turn.waiting_play_start else turn.play_seq})")
                 elif now >= turn.play_deadline:
                     self.abort("Playback exceeded its time budget")
             elif self.phase == "draining" and now >= turn.drain_until:
                 self.clear_turn()
                 self.set_phase("idle")
+        elif self.phase == "warming" and self._warmup_deadline and now >= self._warmup_deadline:
+            self._warmup_deadline = 0.0
+            self.set_phase("idle", stage="")
 
         while self.job is not None:
             try:
@@ -263,15 +332,49 @@ class Bridge:
                     self.abort("Invalid playback PCM")
                     break
                 self.turn.audio = audio
+                is_faulty = text == FAULTY_LCD_TEXT
                 # Bound the whole exchange while allowing mean ACK turnaround above one packet's audio duration.
                 self.turn.play_deadline = self.clock() + 2 * len(audio) / BYTES_PER_SECOND + 5 + self.config.ack_timeout
-                self.send(Frame(Kind.LCD_TEXT, self.turn.id, 0, lcd_bytes(text)))
-                self.set_phase("playing", stage="")
+                lcd_payload = lcd_bytes(text, preserve_spaces=True)
+                self.send(Frame(Kind.LCD_TEXT, self.turn.id, 0, lcd_payload))
+                fields = {"stage": "faulty" if is_faulty else "", "lcd_text": lcd_payload.decode("ascii")}
+                if not is_faulty:
+                    self.last_replay = (text, audio)
+                    fields["has_replay"] = True
+                self.set_phase("playing", **fields)
+
+        if self.phase == "idle" and self.send and self._mode_dirty.is_set():
+            self._mode_dirty.clear()
+            mode_byte = 0x03 if self.capture_mode == "auto" else 0x02
+            self.send(Frame(Kind.SET_MODE, 0, 0, bytes([mode_byte])))
+
+        if self.phase == "idle" and self.send and self._replay_requested.is_set():
+            self._replay_requested.clear()
+            if self.last_replay is None:
+                LOG.debug("Replay ignored: no completed turn audio cached yet")
+            else:
+                text, audio = self.last_replay
+                replay_turn = ((self.last_id or 0) + 1) & 0xFF
+                self.last_id = replay_turn
+                now = self.clock()
+                self.turn = Turn(
+                    replay_turn,
+                    now,
+                    now,
+                    rec_end=now,
+                    audio=audio,
+                    play_deadline=now + 2 * len(audio) / BYTES_PER_SECOND + 5 + self.config.ack_timeout,
+                    waiting_play_start=True,
+                    replay_text=text,
+                    wait_until=now + self.config.ack_timeout,
+                )
+                self.send(Frame(Kind.PLAY_START, replay_turn, 0))
+                self.set_phase("playing", turn=replay_turn, stage="replay", error="")
 
         turn = self.turn
         if turn and self.phase == "inference" and self.job is None and turn.job is None:
             self.start_job(turn)
-        if turn and self.phase == "playing" and not turn.wait_until:
+        if turn and self.phase == "playing" and not turn.waiting_play_start and not turn.wait_until:
             # The board waits for FIFO room before ACKing; no speculative sends or retransmissions.
             chunk = turn.audio[turn.offset:turn.offset + MAX_PAYLOAD]
             turn.offset += len(chunk)
@@ -321,6 +424,8 @@ class SerialWorker(threading.Thread):
                             data = encode(frame)
                             if port.write(data) != len(data):
                                 raise serial.SerialTimeoutException("Short serial write")
+                            if hasattr(port, "flush"):
+                                port.flush()
 
                         self.bridge.connect(send, port=target_port)
                         connected_once = True

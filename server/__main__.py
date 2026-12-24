@@ -135,6 +135,13 @@ def main(argv=None):
     parser.add_argument("--no-pin", action="store_true", help="With --warmup or custom load, do not pin models against eviction")
     parser.add_argument("--direction", choices=("vi-en", "en-vi"),
                         help="Translation direction: vi-en (VI->EN) or en-vi (EN->VI)")
+    parser.add_argument("--mode", dest="capture_mode", choices=("ptt", "auto"),
+                        help="Capture mode: ptt (1s warmup then hold BTNC) or auto (hands-free autonomous VAD)")
+    iso_group = parser.add_mutually_exclusive_group()
+    iso_group.add_argument("--voice-isolation", dest="voice_isolation", action="store_true", default=None,
+                           help="Enable MMSE-STFT voice isolation DSP (default: enabled)")
+    iso_group.add_argument("--no-voice-isolation", dest="voice_isolation", action="store_false", default=None,
+                           help="Disable voice isolation DSP")
     parser.add_argument("--lemonade-startup", choices=("auto", "asis", "custom"),
                         help="Lemonade model startup flags: auto (optimized), asis (untouched), or custom")
     parser.add_argument("--lemonade-ctx-size", type=int,
@@ -231,6 +238,8 @@ def main(argv=None):
             baud=args.baud,
             fallback_port=args.fallback_port,
             direction=args.direction,
+            capture_mode=args.capture_mode,
+            voice_isolation=args.voice_isolation,
             lemonade_startup=args.lemonade_startup,
             lemonade_ctx_size=args.lemonade_ctx_size,
             lemonade_flm_args=args.lemonade_flm_args,
@@ -329,7 +338,8 @@ def main(argv=None):
         logging.warning("MOCK: synthetic silence only; no speech recognition or translation.")
     stop = threading.Event()
     state = State(config, pipeline.label)
-    worker = SerialWorker(config, Bridge(config, pipeline, state), stop)
+    bridge = Bridge(config, pipeline, state)
+    worker = SerialWorker(config, bridge, stop)
     if not args.cli:
         import uvicorn
 
@@ -340,11 +350,24 @@ def main(argv=None):
         pipeline.warmup()
     except SpeechError as exc:
         logging.warning("SAPI warmup failed: %s", exc)
+    if config.capture_mode == "auto" and pipeline.mode == "local":
+        pipeline.prewarm_async(cooldown_s=0.0)
     if args.cli and args.watch_stdin:
         def watch_parent():
             try:
-                while sys.stdin.buffer.read(1):
-                    pass
+                while True:
+                    raw = sys.stdin.buffer.readline()
+                    if not raw:
+                        break
+                    cmd = raw.decode("utf-8", errors="ignore").strip()
+                    if cmd == "REPLAY":
+                        bridge.request_replay()
+                    elif cmd.startswith("MODE:"):
+                        bridge.set_capture_mode(cmd[5:].strip().casefold())
+                    elif cmd == "ISO:1":
+                        bridge.set_voice_isolation(True)
+                    elif cmd == "ISO:0":
+                        bridge.set_voice_isolation(False)
             except OSError:
                 pass
             stop.set()
@@ -359,7 +382,7 @@ def main(argv=None):
                 if latest != last:
                     last = latest
                     print(json.dumps(latest, ensure_ascii=False), flush=True)
-                stop.wait(0.15)
+                stop.wait(0.05)
         else:
             uvicorn.run(app, host=HOST, port=config.dashboard_port, access_log=False,
                         proxy_headers=False, ws="none")

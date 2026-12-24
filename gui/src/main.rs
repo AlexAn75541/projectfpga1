@@ -9,9 +9,9 @@ mod ui {
 }
 
 use cli::{
-    Backend, CancelHandle, CliError, CliEvent, Direction, LemonadeStartup, LiveSession,
-    ModelTarget, OneShotKind, PortEntry, PortMode, SessionConfig, StateSnapshot, TtsEngine,
-    find_project_root, refresh_model_status, run_one_shot,
+    Backend, CancelHandle, CaptureMode, CliError, CliEvent, Direction, LemonadeStartup,
+    LiveSession, ModelTarget, OneShotKind, PortEntry, PortMode, SessionConfig, StateSnapshot,
+    TtsEngine, find_project_root, refresh_model_status, run_one_shot,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -98,6 +98,8 @@ fn read_config(win: &MainWindow) -> SessionConfig {
         baud: win.get_baud_text().to_string(),
         backend: Backend::from_index(win.get_backend_index()),
         direction: Direction::from_index(win.get_direction_index()),
+        capture_mode: CaptureMode::from_index(win.get_capture_mode_index()),
+        voice_isolation: win.get_voice_isolation(),
         lemonade_startup: LemonadeStartup::from_index(win.get_lemonade_startup_index()),
         lemonade_ctx_size: win.get_lemonade_ctx_size().to_string(),
         lemonade_flm_args: win.get_lemonade_flm_args().to_string(),
@@ -156,6 +158,49 @@ fn metrics_from_snapshot(snap: &StateSnapshot) -> ModelRc<TimingMetric> {
     ModelRc::new(VecModel::from(items))
 }
 
+fn apply_lcd_preview(win: &MainWindow, raw: &str) {
+    if raw.is_empty() {
+        win.set_has_lcd_text(false);
+        win.set_lcd_row1(SharedString::from("                "));
+        win.set_lcd_row2(SharedString::from("                "));
+        win.set_lcd_raw_text(SharedString::default());
+        win.set_lcd_pages_text(SharedString::default());
+        return;
+    }
+    let chars: Vec<char> = raw.chars().collect();
+    let total_pages = chars.len().div_ceil(32);
+    let page_row = |start: usize| -> String {
+        let mut s = String::with_capacity(16);
+        for i in 0..16 {
+            s.push(chars.get(start + i).copied().unwrap_or(' '));
+        }
+        s
+    };
+    win.set_has_lcd_text(true);
+    win.set_lcd_row1(SharedString::from(page_row(0)));
+    win.set_lcd_row2(SharedString::from(page_row(16)));
+    win.set_lcd_raw_text(SharedString::from(raw));
+    if total_pages <= 1 {
+        win.set_lcd_pages_text(SharedString::from(format!(
+            "16×2 static ({} / 192 ASCII bytes)",
+            chars.len()
+        )));
+    } else {
+        let mut lines = Vec::with_capacity(total_pages + 1);
+        lines.push(format!(
+            "{total_pages} pages · auto-pages every 2 s ({} / 192 ASCII bytes):",
+            chars.len()
+        ));
+        for page in 0..total_pages {
+            let base = page * 32;
+            let r1 = page_row(base);
+            let r2 = page_row(base + 16);
+            lines.push(format!("P{}: [{r1}] / [{r2}]", page + 1));
+        }
+        win.set_lcd_pages_text(SharedString::from(lines.join("\n")));
+    }
+}
+
 fn apply_snapshot(win: &MainWindow, state: &mut AppState, snap: &StateSnapshot) {
     let active_label = if snap.stage.is_empty() {
         snap.phase.as_str()
@@ -210,10 +255,12 @@ fn apply_snapshot(win: &MainWindow, state: &mut AppState, snap: &StateSnapshot) 
         win.set_has_output(true);
         win.set_output_text(SharedString::from(snap.output.as_str()));
     }
+    apply_lcd_preview(win, &snap.lcd_text);
+    win.set_has_replay(snap.has_replay);
 
     win.set_metrics(metrics_from_snapshot(snap));
 
-    let in_progress = snap.phase == "inference" || snap.phase == "recording";
+    let in_progress = snap.phase == "inference" || snap.phase == "recording" || snap.phase == "warming";
     if in_progress {
         win.set_progress_indeterminate(true);
     } else {
@@ -563,6 +610,58 @@ fn toggle_session(
     }
 }
 
+fn wire_live_controls(win: &MainWindow, state: &Rc<RefCell<AppState>>) {
+    {
+        let weak = win.as_weak();
+        let st = Rc::clone(state);
+        win.on_replay_last(move || {
+            let mut s = st.borrow_mut();
+            if let Some(session) = s.session.as_mut() {
+                match session.send_command("REPLAY") {
+                    Ok(()) => s.push_log("[REPLAY] Sent replay trigger to Basys 3 speaker."),
+                    Err(err) => s.push_log(format!("[REPLAY] ERROR: {err}")),
+                }
+                if let Some(w) = weak.upgrade() {
+                    w.set_log_text(s.logs_joined());
+                }
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = Rc::clone(state);
+        win.on_capture_mode_changed(move |idx| {
+            let mode = CaptureMode::from_index(idx).as_cli_str();
+            let mut s = st.borrow_mut();
+            if let Some(session) = s.session.as_mut() {
+                let _ = session.send_command(&format!("MODE:{mode}"));
+                s.push_log(format!("[MODE] Switched live capture mode to {mode}."));
+                if let Some(w) = weak.upgrade() {
+                    w.set_log_text(s.logs_joined());
+                }
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let st = Rc::clone(state);
+        win.on_voice_isolation_toggled(move |enabled| {
+            let flag = if enabled { "1" } else { "0" };
+            let mut s = st.borrow_mut();
+            if let Some(session) = s.session.as_mut() {
+                let _ = session.send_command(&format!("ISO:{flag}"));
+                s.push_log(format!(
+                    "[DSP] Voice isolation {}.",
+                    if enabled { "ENABLED" } else { "DISABLED" }
+                ));
+                if let Some(w) = weak.upgrade() {
+                    w.set_log_text(s.logs_joined());
+                }
+            }
+        });
+    }
+}
+
 fn wire_model_callbacks(
     win: &MainWindow,
     state: &Rc<RefCell<AppState>>,
@@ -665,6 +764,7 @@ fn wire_callbacks(
             }
         });
     }
+    wire_live_controls(win, state);
     wire_model_callbacks(win, state, tx);
     {
         let weak = win.as_weak();

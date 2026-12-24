@@ -20,10 +20,14 @@ class Kind(IntEnum):
     ERROR = 0x04
     ACK = 0x05
     PLAY_STARTED = 0x06
+    WARMUP_START = 0x07
+    REPLAY_REQ = 0x08
     LCD_TEXT = 0x11
     PLAY_PCM = 0x12
     PLAY_END = 0x13
     ABORT = 0x14
+    SET_MODE = 0x15
+    PLAY_START = 0x16
 
 
 @dataclass(frozen=True, slots=True)

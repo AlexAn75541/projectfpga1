@@ -2,7 +2,7 @@
 module tb_vad;
     reg clk = 0;
     always #5 clk = !clk;
-    reg rst = 1, mic_valid = 0, abort_valid = 0;
+    reg rst = 1, mic_valid = 0, abort_valid = 0, ptt_btn = 0;
     reg [15:0] mic_sample = 0;
     wire tx_valid;
     wire [7:0] tx_type, turn, tx_data;
@@ -12,8 +12,8 @@ module tb_vad;
     reg [9:0] remaining = 0;
     reg [8:0] index = 0;
     wire tx_ready = remaining == 0;
-    vb_session dut (
-        .clk(clk), .rst(rst), .ptt_btn(1'b0), .mode_auto(1'b1),
+    vb_session #(.DEBOUNCE_CLKS(2), .PTT_WARMUP_SAMPLES(4), .POST_PLAY_QUIET_SAMPLES(0)) dut (
+        .clk(clk), .rst(rst), .ptt_btn(ptt_btn), .mode_auto(1'b1), .replay_btn(1'b0),
         .mic_sample(mic_sample), .mic_valid(mic_valid), .play_req(1'b0), .play_sample(),
         .rx_valid(abort_valid), .rx_bad(1'b0), .rx_saved(1'b0), .rx_ascii(1'b0),
         .rx_type(8'h14), .rx_turn(turn), .rx_seq(16'd0), .rx_len(16'd0),
@@ -23,7 +23,7 @@ module tb_vad;
         .text_write(), .text_commit(), .text_index(), .text_byte(), .text_length(), .led(led)
     );
 
-    integer starts = 0, ends = 0, samples = 0, voice_samples = 0;
+    integer starts = 0, ends = 0, samples = 0, voice_samples = 0, warmups = 0;
     reg [7:0] low_byte;
     reg [15:0] word_sample;
     always @(posedge clk) if (!rst) begin
@@ -35,6 +35,7 @@ module tb_vad;
                     index <= 0;
                 end
                 3: ends = ends + 1;
+                7: warmups = warmups + 1;
                 default: $fatal(1, "Unexpected VAD transport type %0d", tx_type);
             endcase
         end else if (!tx_ready) begin
@@ -86,6 +87,22 @@ module tb_vad;
         abort_valid = 0;
         repeat (300) feed(16'd200);
         if (starts != 1 || led != 5'b10000) $fatal(1, "VAD did not recover to idle");
+        // Verify PTT warmup emits WARMUP_START (7) and early release cancels without REC_START.
+        ptt_btn = 1;
+        repeat (10) @(negedge clk);
+        feed(16'd200);
+        feed(16'd200);
+        if (warmups != 1 || starts != 1 || !led[1]) $fatal(1, "PTT warmup did not start");
+        ptt_btn = 0;
+        repeat (10) @(negedge clk);
+        if (starts != 1 || !led[4]) $fatal(1, "Early PTT release did not cancel warmup");
+        // Verify holding PTT through full warmup (4 samples) transitions to RECORD.
+        ptt_btn = 1;
+        repeat (10) @(negedge clk);
+        repeat (4) feed(16'd200);
+        repeat (4) @(negedge clk);
+        if (warmups != 2 || starts != 2 || !led[0]) $fatal(1, "Completed PTT warmup did not start recording");
+        ptt_btn = 0;
         $display("tb_vad PASS");
         $finish;
     end

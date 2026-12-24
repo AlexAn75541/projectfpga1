@@ -4,13 +4,15 @@ module top #(
     parameter integer DEBOUNCE_CLKS = 1000000,
     parameter integer RECORD_MAX_SAMPLES = 240000,
     parameter integer REPLY_TIMEOUT_SAMPLES = 960000,
-    parameter integer PLAY_GAP_SAMPLES = 8000
+    parameter integer PLAY_GAP_SAMPLES = 8000,
+    parameter integer PTT_WARMUP_SAMPLES = 16000,
+    parameter integer POST_PLAY_QUIET_SAMPLES = 6400
 ) (
-    input  wire       clk, rst_btn, ptt_btn, mode_auto, mic_sd, uart_rxd,
+    input  wire       clk, rst_btn, ptt_btn, mode_auto, replay_btn, mic_sd, uart_rxd,
     output wire       mic_sck, mic_ws, mic_lr,
     output wire       amp_bclk, amp_lrc, amp_din, amp_sd,
     output wire       uart_txd,
-    output wire [4:0] led,
+    output wire [15:0] led,
     inout  wire       lcd_scl, lcd_sda
 );
     (* ASYNC_REG = "TRUE" *) reg [1:0] rst_sync = 2'b11;
@@ -59,9 +61,10 @@ module top #(
     wire [4:0] status_led;
     vb_session #(
         .DEBOUNCE_CLKS(DEBOUNCE_CLKS), .RECORD_MAX_SAMPLES(RECORD_MAX_SAMPLES),
-        .REPLY_TIMEOUT_SAMPLES(REPLY_TIMEOUT_SAMPLES), .PLAY_GAP_SAMPLES(PLAY_GAP_SAMPLES)
+        .REPLY_TIMEOUT_SAMPLES(REPLY_TIMEOUT_SAMPLES), .PLAY_GAP_SAMPLES(PLAY_GAP_SAMPLES),
+        .PTT_WARMUP_SAMPLES(PTT_WARMUP_SAMPLES), .POST_PLAY_QUIET_SAMPLES(POST_PLAY_QUIET_SAMPLES)
     ) session (
-        .clk(clk), .rst(rst), .ptt_btn(ptt_btn), .mode_auto(mode_auto),
+        .clk(clk), .rst(rst), .ptt_btn(ptt_btn), .mode_auto(mode_auto), .replay_btn(replay_btn),
         .mic_sample(mic_sample), .mic_valid(mic_valid), .play_req(play_req), .play_sample(play_sample),
         .rx_valid(rx_valid), .rx_bad(rx_bad), .rx_saved(rx_saved), .rx_ascii(rx_ascii),
         .rx_type(rx_type), .rx_turn(rx_turn), .rx_seq(rx_seq), .rx_len(rx_len),
@@ -71,12 +74,26 @@ module top #(
         .text_write(text_write), .text_commit(text_commit), .text_index(text_index),
         .text_byte(text_byte), .text_length(text_length), .led(status_led)
     );
-    // LED 0 recording/draining, 1 processing, 2 playing, 3 fault, 4 idle.
-    assign led = {status_led[4], status_led[3] || lcd_error, status_led[2:0]};
+    // LED 0 recording/draining, 1 processing, 2 playing, 3 fault/lcd_err, 4 idle.
+    // LED 10..5 live mic intensity (VU); LED 15..11 live playback intensity (VU).
+    wire [5:0] vu_mic;
+    wire [4:0] vu_play;
+    vb_vu_meter #(.N_LED(6), .FIRST_BIT(4), .STEP(2)) u_vu_mic (
+        .clk(clk), .rst(rst), .sample(mic_sample), .valid(mic_valid), .bar(vu_mic)
+    );
+    vb_vu_meter #(.N_LED(5), .FIRST_BIT(6), .STEP(2)) u_vu_play (
+        .clk(clk), .rst(rst), .sample(play_sample), .valid(play_req), .bar(vu_play)
+    );
+    assign led = {vu_play, vu_mic, status_led[4], status_led[3] || lcd_error, status_led[2:0]};
 
     generate
         if (LCD_ENABLE) begin : with_lcd
-            i2c_lcd #(.CLK_HZ(100000000)) lcd (
+            i2c_lcd #(
+                .CLK_HZ(100000000),
+                .I2C_ADDR(7'h27),
+                .ALT_I2C_ADDR(7'h3f),
+                .BOOT_BANNER(1'b1)
+            ) lcd (
                 .clk(clk), .rst(rst), .text_commit(text_commit), .text_write(text_write),
                 .text_index(text_index), .text_byte(text_byte), .text_length(text_length),
                 .scl(lcd_scl), .sda(lcd_sda), .error(lcd_error)

@@ -5,8 +5,10 @@
 module i2c_lcd #(
     parameter integer CLK_HZ = 100000000,
     parameter [6:0] I2C_ADDR = 7'h27,
+    parameter [6:0] ALT_I2C_ADDR = I2C_ADDR,
     parameter BACKLIGHT_ACTIVE_HIGH = 1'b1,
-    parameter integer PAGE_MS = 2000
+    parameter integer PAGE_MS = 2000,
+    parameter BOOT_BANNER = 1'b0
 )(
     input wire clk, rst,
     input wire text_commit, text_write,
@@ -15,7 +17,11 @@ module i2c_lcd #(
     output reg error
 );
     localparam [7:0] MAX_TEXT = 8'd192;
-    localparam integer TICK_CYCLES = (CLK_HZ - 1) / 400000 + 1;
+    // Use 25 kHz SCL on hardware (100 kHz quarter-tick) for clean 3.3 V jumper margins;
+    // keep 400 kHz quarter-tick for fast 1 MHz testbench clocks.
+    localparam integer TICK_CYCLES = (CLK_HZ >= 10000000)
+        ? ((CLK_HZ - 1) / 100000 + 1)
+        : ((CLK_HZ - 1) / 400000 + 1);
     localparam integer TICK_BITS = (TICK_CYCLES > 1) ? $clog2(TICK_CYCLES) : 1;
     localparam integer STALL_TICKS = 800; // About 2 ms at the nominal quarter-bit tick.
     localparam integer MS_CYCLES = (CLK_HZ - 1) / 1000 + 1;
@@ -62,6 +68,8 @@ module i2c_lcd #(
     reg [2:0] l_state, after_send;
     reg [47:0] payload;
     reg [2:0] payload_bytes;
+    reg use_alt_addr;
+    wire [6:0] active_addr = use_alt_addr ? ALT_I2C_ADDR : I2C_ADDR;
 
     // One START/address, three or six expander writes, then STOP. Sample ACKs
     // with SDA released. Time out a stuck line; never drive either line high.
@@ -79,7 +87,7 @@ module i2c_lcd #(
             bus_failed <= 0;
         end else if (bus_idle) begin
             if (l_state == L_SEND) begin
-                shifter <= {I2C_ADDR, 1'b0, payload};
+                shifter <= {active_addr, 1'b0, payload};
                 remaining <= payload_bytes;
                 bit_index <= 0;
                 nack <= 0;
@@ -161,7 +169,7 @@ module i2c_lcd #(
     end
 
     reg [7:0] active_length, page_base;
-    reg pending;
+    reg pending, has_text;
     reg [5:0] slot;
     reg [3:0] init_step;
     reg [DELAY_BITS-1:0] delay_count, send_delay;
@@ -169,8 +177,42 @@ module i2c_lcd #(
     wire [8:0] next_page = {1'b0, page_base} + 9'd32;
     wire [8:0] cell_index = {1'b0, page_base} + {3'b0, slot} - (slot < 17 ? 9'd1 : 9'd2);
     wire [7:0] current_char = text_mem[{active_bank, cell_index[7:0]}];
-    wire [7:0] display_char = (cell_index < {1'b0, active_length} &&
-                               current_char >= 8'h20 && current_char <= 8'h7e) ? current_char : 8'h20;
+    function [7:0] banner_char(input [4:0] idx);
+        case (idx)
+            5'd0:  banner_char = "p";
+            5'd1:  banner_char = "r";
+            5'd2:  banner_char = "o";
+            5'd3:  banner_char = "j";
+            5'd4:  banner_char = "e";
+            5'd5:  banner_char = "c";
+            5'd6:  banner_char = "t";
+            5'd7:  banner_char = "f";
+            5'd8:  banner_char = "p";
+            5'd9:  banner_char = "g";
+            5'd10: banner_char = "a";
+            5'd11: banner_char = "1";
+            5'd16: banner_char = "R";
+            5'd17: banner_char = "e";
+            5'd18: banner_char = "a";
+            5'd19: banner_char = "d";
+            5'd20: banner_char = "y";
+            5'd21: banner_char = ":";
+            5'd22: banner_char = " ";
+            5'd23: banner_char = "P";
+            5'd24: banner_char = "T";
+            5'd25: banner_char = "T";
+            5'd26: banner_char = "/";
+            5'd27: banner_char = "A";
+            5'd28: banner_char = "u";
+            5'd29: banner_char = "t";
+            5'd30: banner_char = "o";
+            default: banner_char = 8'h20;
+        endcase
+    endfunction
+    wire [7:0] display_char = (BOOT_BANNER && !has_text)
+        ? banner_char(cell_index[4:0])
+        : ((cell_index < {1'b0, active_length} &&
+            current_char >= 8'h20 && current_char <= 8'h7e) ? current_char : 8'h20);
     wire drawing_data = (slot != 0 && slot != 17);
     wire [7:0] draw_byte = drawing_data ? display_char : (slot == 0 ? 8'h80 : 8'hc0);
     always @* begin
@@ -198,13 +240,16 @@ module i2c_lcd #(
             active_length <= 0;
             page_base <= 0;
             pending <= 0;
+            has_text <= 0;
             slot <= 0;
             error <= 0;
+            use_alt_addr <= 0;
         end else begin
             if (text_commit) begin
                 active_bank <= !active_bank;
                 active_length <= (text_length > MAX_TEXT) ? MAX_TEXT : text_length;
                 pending <= 1;
+                has_text <= 1;
             end
             // Finish an in-flight LCD byte before restarting at the first page.
             if (pending && (l_state == L_DRAW || l_state == L_PAGE_DONE || l_state == L_HOLD)) begin
@@ -265,6 +310,8 @@ module i2c_lcd #(
                 L_WAIT: if (bus_done) begin
                     if (bus_failed) begin
                         error <= 1;
+                        if (init_step <= 4'd1 && ALT_I2C_ADDR != I2C_ADDR)
+                            use_alt_addr <= !use_alt_addr;
                         init_step <= 0;
                         delay_count <= RETRY_CYCLES;
                         l_state <= L_INIT;

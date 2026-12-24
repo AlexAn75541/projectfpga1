@@ -14,7 +14,18 @@ from unittest.mock import patch
 import httpx
 
 from server.config import Config
-from server.speech import Budget, Lemonade, Pipeline, SpeechError, format_screen_text, pcm_as_wav, wave_to_pcm
+from server.speech import (
+    Budget,
+    FAULTY_LCD_TEXT,
+    FAULTY_NOTICE,
+    FAULTY_SILENCE_PCM,
+    Lemonade,
+    Pipeline,
+    SpeechError,
+    format_screen_text,
+    pcm_as_wav,
+    wave_to_pcm,
+)
 
 
 def budget(seconds: float = 10):
@@ -77,7 +88,7 @@ class SpeechTests(unittest.TestCase):
         updates = []
         with self.run_with_transport(handler):
             result = Pipeline(config, "local").run(b"\x01\x02", budget(), lambda **x: updates.append(x))
-        self.assertEqual(result, ("IN: Tieng Viet | OUT: Vietnamese", b"\xae\x04[\x07"))
+        self.assertEqual(result, ("VI: Tieng Viet  EN: Vietnamese  ", b"\xae\x04[\x07"))
         self.assertIn({"stage": "translation"}, updates)
         self.assertTrue(any(u.get("timing", (None,))[0] == "pipeline_ms" for u in updates))
         self.assertEqual([path for method, path in calls if method == "POST"],
@@ -183,7 +194,7 @@ class SpeechTests(unittest.TestCase):
             with self.run_with_transport(handler), patch.object(pipeline.engine, "transcribe", return_value=transcript), \
                  patch.object(pipeline.engine, "synthesize", return_value=pcm_as_wav(pcm)) as tts:
                 if finish == "stop":
-                    self.assertEqual(pipeline.run(pcm, limit, lambda **_: None), ("IN: Xin chao! | OUT: Hello!", pcm))
+                    self.assertEqual(pipeline.run(pcm, limit, lambda **_: None), ("VI: Xin chao!   EN: Hello!      ", pcm))
                     tts.assert_called_once_with(limit, english)
                 else:
                     with self.assertRaises(SpeechError):
@@ -235,7 +246,7 @@ class SpeechTests(unittest.TestCase):
             display, _ = pipe.run(b"\x01\x02", budget(), lambda **_: None)
         self.assertTrue(seen["stt_has_en"])
         self.assertIn("from English into natural Vietnamese", seen["prompt"])
-        self.assertEqual(display, "IN: Hello | OUT: Xin chao")
+        self.assertEqual(display, "EN: Hello       VI: Xin chao    ")
 
     def test_unload_targeted_preload_and_model_status(self):
         unloaded = []
@@ -344,26 +355,76 @@ class SpeechTests(unittest.TestCase):
                                      "GOOGLE_CLOUD_QUOTA_PROJECT": "quota-project"}):
             with self.run_with_transport(handler):
                 result = Pipeline(Config(), "google").run(audio, budget(), lambda **_: None)
-        self.assertEqual(result, ("IN: Xin chao | OUT: Hello", audio))
+        self.assertEqual(result, ("VI: Xin chao    EN: Hello       ", audio))
         self.assertEqual(hosts, ["speech.googleapis.com", "translation.googleapis.com", "texttospeech.googleapis.com"])
 
     def test_screen_text_orders_input_and_output_and_preserves_both_when_long(self):
-        self.assertEqual(format_screen_text("Đã nghe rõ!", "Heard you clearly!"), "IN: Da nghe ro! | OUT: Heard you clearly!")
+        self.assertEqual(
+            format_screen_text("Đã nghe rõ!", "Heard you clearly!", source_lang="VI", target_lang="EN"),
+            "VI: Da nghe ro! EN: Heard you cl" + "                early!          ",
+        )
+        self.assertEqual(
+            format_screen_text("Hello!", "Xin chào!", source_lang="en-US", target_lang="vi-VN"),
+            "EN: Hello!      VI: Xin chao!   ",
+        )
         self.assertEqual(format_screen_text("Xin chào!", "Hello!", mode="output"), "Hello!")
 
         long_in = " ".join(["tieng"] * 50)
         short_out = "Done."
-        formatted = format_screen_text(long_in, short_out, mode="both", limit=192)
-        self.assertLessEqual(len(formatted), 192)
-        self.assertTrue(formatted.startswith("IN: "))
-        self.assertIn("... | OUT: Done.", formatted)
-        self.assertLess(formatted.index("IN: "), formatted.index(" | OUT: "))
+        formatted = format_screen_text(long_in, short_out, mode="both", limit=192, source_lang="VI", target_lang="EN")
+        self.assertEqual(len(formatted), 192)
+        self.assertTrue(formatted.startswith("VI: "))
+        self.assertEqual(formatted[16:32], "EN: Done.       ")
+        row1 = "".join(formatted[i:i + 16] for i in range(0, len(formatted), 32))
+        self.assertTrue(row1.endswith("..."))
         self.assertTrue(all(32 <= ord(ch) <= 126 for ch in formatted))
 
-        both_long = format_screen_text("a " * 120, "b " * 120, mode="both", limit=192)
-        self.assertLessEqual(len(both_long), 192)
-        self.assertIn("... | OUT: ", both_long)
-        self.assertTrue(both_long.endswith("..."))
+        both_long = format_screen_text("a " * 120, "b " * 120, mode="both", limit=192, source_lang="VI", target_lang="EN")
+        self.assertEqual(len(both_long), 192)
+        row1_both = "".join(both_long[i:i + 16] for i in range(0, len(both_long), 32))
+        row2_both = "".join(both_long[i + 16:i + 32] for i in range(0, len(both_long), 32))
+        self.assertTrue(row1_both.startswith("VI: ") and row1_both.endswith("..."))
+        self.assertTrue(row2_both.startswith("EN: ") and row2_both.endswith("..."))
+
+    def test_ptt_faulty_recording_hallucination_is_muted_and_flagged(self):
+        # 1. STT match in PTT mode skips translate and TTS, returns muted silence and faulty LCD text.
+        cfg_ptt = replace(Config(), capture_mode="ptt", lemonade_startup="asis")
+        pipe_stt = Pipeline(cfg_ptt, "local")
+        updates_stt = []
+        with patch.object(pipe_stt.engine, "transcribe", return_value="Hãy subscribe cho kênh Ghiền Mì Gõ"), \
+             patch.object(pipe_stt.engine, "translate") as translate, \
+             patch.object(pipe_stt.engine, "synthesize") as tts:
+            result = pipe_stt.run(b"\x01\x02", budget(), lambda **x: updates_stt.append(x))
+        self.assertEqual(result, (FAULTY_LCD_TEXT, FAULTY_SILENCE_PCM))
+        translate.assert_not_called()
+        tts.assert_not_called()
+        self.assertTrue(any(
+            u.get("transcript") == "" and u.get("output") == "FAULTY RECORDINGS!!!"
+            and u.get("error") == FAULTY_NOTICE and u.get("faulty_recording") is True
+            for u in updates_stt
+        ))
+
+        # 2. Translation match in PTT mode skips TTS and returns the same faulty marker.
+        pipe_tr = Pipeline(cfg_ptt, "local")
+        updates_tr = []
+        with patch.object(pipe_tr.engine, "transcribe", return_value="Xin chào"), \
+             patch.object(pipe_tr.engine, "translate", return_value="Subscribe to the Ghiền Mì Gõ channel"), \
+             patch.object(pipe_tr.engine, "synthesize") as tts:
+            result = pipe_tr.run(b"\x01\x02", budget(), lambda **x: updates_tr.append(x))
+        self.assertEqual(result, (FAULTY_LCD_TEXT, FAULTY_SILENCE_PCM))
+        tts.assert_not_called()
+        self.assertTrue(any(u.get("error") == FAULTY_NOTICE and u.get("faulty_recording") is True for u in updates_tr))
+
+        # 3. Auto mode bypasses the PTT-only guard.
+        cfg_auto = replace(Config(), capture_mode="auto", lemonade_startup="asis")
+        pipe_auto = Pipeline(cfg_auto, "local")
+        with patch.object(pipe_auto.engine, "transcribe", return_value="Hãy subscribe cho kênh Ghiền Mì Gõ"), \
+             patch.object(pipe_auto.engine, "translate", return_value="Hello"), \
+             patch.object(pipe_auto.engine, "synthesize", return_value=pcm_as_wav(b"\x01\x02")) as tts:
+            display, audio = pipe_auto.run(b"\x01\x02", budget(), lambda **_: None)
+        self.assertNotEqual(display, FAULTY_LCD_TEXT)
+        self.assertEqual(audio, b"\x01\x02")
+        tts.assert_called_once()
 
     def test_lemonade_caches_readiness_and_invalidates_on_post_error(self):
         meta_calls = 0

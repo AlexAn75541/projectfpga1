@@ -72,6 +72,8 @@ class Config:
     lemonade_pin: bool = True
     lemonade_save_options: bool = False
     screen_format: str = "both"
+    capture_mode: str = "ptt"
+    voice_isolation: bool = True
     source_language: str = "vi-VN"
     target_language: str = "en-US"
     max_record_seconds: float = 25.0
@@ -91,6 +93,8 @@ class Config:
         lemonade_flm_args=None,
         lemonade_pin=None,
         lemonade_save_options=None,
+        capture_mode=None,
+        voice_isolation=None,
     ):
         env_file = dotenv_values(Path(__file__).with_name(".env"), interpolate=False, encoding="utf-8-sig")
         defaults = cls()
@@ -104,6 +108,8 @@ class Config:
             "lemonade_flm_args": lemonade_flm_args,
             "lemonade_pin": lemonade_pin,
             "lemonade_save_options": lemonade_save_options,
+            "capture_mode": capture_mode,
+            "voice_isolation": voice_isolation,
         }
         values = {}
         explicit = set()
@@ -169,6 +175,8 @@ class Config:
         _validate_flm_args(self.lemonade_flm_args)
         if self.screen_format not in {"both", "output"}:
             raise ValueError("screen_format must be both or output")
+        if self.capture_mode not in {"ptt", "auto"}:
+            raise ValueError("capture_mode must be ptt or auto")
         for name in ("source_language", "target_language"):
             if not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", getattr(self, name)):
                 raise ValueError(f"{name} must be a language tag such as en-US")

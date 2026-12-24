@@ -129,8 +129,8 @@ In Vivado GUI click **File → Project → Open** and pick the `.xpr` matching y
 
 ## Wiring Summary
 
-> **New to breadboards or struggling to plug everything into the Basys 3?**
-> Start with the step-by-step **[Component & Wiring Guide](docs/WIRING_GUIDE.md)** — it includes a **physical Basys 3 board orientation map**, **common-ground breadboard walkthrough**, **color-coded pin-by-pin instructions**, a **30-second pre-power smoke-prevention audit**, visual **2×6 Pmod diagrams**, and a **wiring troubleshooting table** (e.g., `LD3` on, blank LCD contrast, silent speaker, crackle).
+> **New to breadboards or want to wire everything in 5 minutes?**
+> Start with the **[LEGO-Style Quick Wiring & DC Voltage Guide](docs/QUICK_WIRING_LEGO.md)** (visual blueprint + 5 quick assembly bags), or the full **[Component & Wiring Guide](docs/WIRING_GUIDE.md)** — it includes a **physical Basys 3 board orientation map**, **common-ground breadboard walkthrough**, **color-coded pin-by-pin instructions**, a **30-second pre-power smoke-prevention audit**, visual **2×6 Pmod diagrams**, and a **wiring troubleshooting table** (e.g., `LD3` on, blank LCD contrast, silent speaker, crackle).
 
 | Peripheral | Pmod Header | Key Rule |
 |---|---|---|
@@ -179,7 +179,7 @@ Browse the full hub at **[docs/README.md](docs/README.md)** or jump straight to 
 
 | Guides | Per-File Code Reference |
 |---|---|
-| [Wiring Guide](docs/WIRING_GUIDE.md) | [Code Reference Index](docs/code/README.md) |
+| [LEGO Quick Wiring Guide](docs/QUICK_WIRING_LEGO.md) · [Detailed Wiring Guide](docs/WIRING_GUIDE.md) | [Code Reference Index](docs/code/README.md) |
 | [Expected Behavior & Checklist](docs/EXPECTED_BEHAVIOR.md) | [FPGA RTL & XDC (`docs/code/fpga/`)](docs/code/README.md#fpga-fpga) |
 | [Native Windows Handoff](docs/HANDOFF.md) | [Host Server (`docs/code/server/`)](docs/code/README.md#windows-host-server) |
 | [Wire Protocol](docs/protocol.md) | [Native Rust GUI (`docs/code/gui/`)](docs/code/README.md#native-rust-gui-gui) |

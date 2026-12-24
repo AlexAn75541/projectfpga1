@@ -5,13 +5,14 @@ module tb_transport;
     localparam [15:0] MIC = 16'hA563;
     reg clk = 0;
     always #5 clk = ~clk;
-    reg rst_btn = 1, ptt_btn = 0, uart_rxd = 1, mic_sd = 0;
+    reg rst_btn = 1, ptt_btn = 0, replay_btn = 0, uart_rxd = 1, mic_sd = 0;
     wire mic_sck, mic_ws, mic_lr, amp_bclk, amp_lrc, amp_din, amp_sd, uart_txd;
-    wire [4:0] led;
+    wire [15:0] led;
     wire lcd_scl, lcd_sda;
     top #(.LCD_ENABLE(0), .DEBOUNCE_CLKS(10), .RECORD_MAX_SAMPLES(REC_LIMIT),
-          .REPLY_TIMEOUT_SAMPLES(3200), .PLAY_GAP_SAMPLES(320)) dut (
-        .clk(clk), .rst_btn(rst_btn), .ptt_btn(ptt_btn), .mode_auto(1'b0),
+          .REPLY_TIMEOUT_SAMPLES(3200), .PLAY_GAP_SAMPLES(320),
+          .PTT_WARMUP_SAMPLES(0), .POST_PLAY_QUIET_SAMPLES(0)) dut (
+        .clk(clk), .rst_btn(rst_btn), .ptt_btn(ptt_btn), .mode_auto(1'b0), .replay_btn(replay_btn),
         .mic_sd(mic_sd), .uart_rxd(uart_rxd), .mic_sck(mic_sck), .mic_ws(mic_ws),
         .mic_lr(mic_lr), .amp_bclk(amp_bclk), .amp_lrc(amp_lrc), .amp_din(amp_din),
         .amp_sd(amp_sd), .uart_txd(uart_txd), .led(led), .lcd_scl(lcd_scl), .lcd_sda(lcd_sda)
@@ -116,7 +117,7 @@ module tb_transport;
     endtask
     reg [7:0] board_frame [0:521];
     integer rec_starts = 0, rec_ends = 0, rec_samples = 0, next_rec_seq = 1;
-    integer acks = 0, starts = 0, faults = 0;
+    integer acks = 0, starts = 0, faults = 0, replay_reqs = 0;
     reg [7:0] turn, last_fault;
     reg [15:0] expected_ack;
     reg ack_expected = 0;
@@ -138,7 +139,8 @@ module tb_transport;
             if (board_crc !== {board_frame[9+nbytes], board_frame[8+nbytes]})
                 $fatal(1, "Bad TX CRC");
             board_seq = {board_frame[5], board_frame[4]};
-            if (board_frame[2] != 1 && board_frame[3] !== turn) $fatal(1, "Wrong turn");
+            if (board_frame[2] != 1 && board_frame[2] != 8 && board_frame[3] !== turn)
+                $fatal(1, "Wrong turn");
             case (board_frame[2])
                 1: begin
                     if (board_seq != 0 || nbytes != 0) $fatal(1, "REC_START header");
@@ -177,6 +179,10 @@ module tb_transport;
                     if (heard <= play_first) $fatal(1, "PLAY_STARTED preceded audio delivery");
                     allow_started = 0;
                     starts = starts + 1;
+                end
+                8: begin
+                    if (board_seq != 0 || nbytes != 0) $fatal(1, "REPLAY_REQ header");
+                    replay_reqs = replay_reqs + 1;
                 end
                 default: $fatal(1, "Unknown TX type %x", board_frame[2]);
             endcase
@@ -308,6 +314,33 @@ module tb_transport;
         if (faults != 3 || acks != 10 || starts != 2 || rec_ends != 6 || lcd_commits != 1)
             $fatal(1, "Unexpected totals: faults=%0d ACKs=%0d starts=%0d REC ends=%0d LCD=%0d",
                    faults, acks, starts, rec_ends, lcd_commits);
+
+        // Test SET_MODE (host override -> PTT), REPLAY_REQ via BTNR, and host-initiated PLAY_START.
+        wait (led[4] == 1);
+        host_payload[0] = 8'h02;
+        send_frame(8'h15, 8'd0, 0, 1, 0);
+        #5000;
+        if (!dut.session.host_mode_en || dut.session.host_auto_mode)
+            $fatal(1, "SET_MODE did not latch PTT host override");
+        replay_btn = 1;
+        #400;
+        replay_btn = 0;
+        wait (replay_reqs == 1);
+
+        turn = turn + 8'd1;
+        expected_ack = 0;
+        ack_expected = 1;
+        not_before_ack = $time;
+        send_frame(8'h16, turn, 0, 0, 0);
+        wait (!ack_expected);
+        heard = 0;
+        fill_pcm(0, 3);
+        play_packet(8'h12, 1, 6, 0);
+        limit = 3;
+        play_first = heard;
+        allow_started = 1;
+        play_packet(8'h13, 2, 0, 0);
+        wait (heard == 3 && starts == 3 && led[2:0] == 0);
         $display("tb_transport PASS");
         $finish;
     end
